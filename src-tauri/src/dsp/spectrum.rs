@@ -229,9 +229,11 @@ impl SpectrumReader {
             let end = range.end.min(num_bins);
 
             let mut max_db = DB_FLOOR;
-            for bin in start..end {
-                if self.fft_input[bin] > max_db {
-                    max_db = self.fft_input[bin];
+            // take/skip rather than slicing: yields nothing if start >= end,
+            // like the range loop it replaces, instead of panicking.
+            for &db in self.fft_input.iter().take(end).skip(start) {
+                if db > max_db {
+                    max_db = db;
                 }
             }
 
@@ -256,9 +258,7 @@ impl SpectrumReader {
     /// Safe to call only when the writer is no longer active.
     #[allow(dead_code)] // Called during engine device-change restart (not yet wired)
     pub fn reset(&mut self) {
-        for bin in &mut self.smoothed_bins {
-            *bin = DB_FLOOR;
-        }
+        self.smoothed_bins.fill(DB_FLOOR);
         for sample in self.ring.sample_buffer.iter() {
             sample.store(0u32, Ordering::Relaxed);
         }

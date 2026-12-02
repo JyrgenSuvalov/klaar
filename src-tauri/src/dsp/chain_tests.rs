@@ -215,8 +215,8 @@ mod tests {
         DspParams::set_f32(&params.gate_release, 100.0);
 
         // EQ: all bands at 0 gain (transparent), except band 3 at +3 dB
-        for i in 0..8 {
-            params.eq_bands[i].gain.store(0.0f32.to_bits(), Ordering::Relaxed);
+        for band in &params.eq_bands {
+            band.gain.store(0.0f32.to_bits(), Ordering::Relaxed);
         }
         params.eq_bands[3].filter_type.store(FilterType::Bell.to_f32().to_bits(), Ordering::Relaxed);
         params.eq_bands[3].frequency.store(1000.0f32.to_bits(), Ordering::Relaxed);
