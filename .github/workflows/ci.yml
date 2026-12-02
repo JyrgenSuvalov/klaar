@@ -52,7 +52,7 @@ jobs:
     name: rust
     # The app and the HAL driver link against CoreAudio, so this has to run
     # on macOS.
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -66,7 +66,7 @@ jobs:
       - name: Cargo cache
         uses: Swatinem/rust-cache@v2
         with:
-          key: macos-14-ci
+          key: macos-15-ci
           workspaces: |
             src-tauri
             driver

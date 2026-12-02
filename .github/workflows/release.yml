@@ -16,7 +16,7 @@ concurrency:
 jobs:
   build:
     name: build
-    runs-on: macos-14
+    runs-on: macos-15
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
@@ -65,7 +65,7 @@ jobs:
       - name: Cargo cache
         uses: Swatinem/rust-cache@v2
         with:
-          key: macos-14-universal-aarch64-x86_64
+          key: macos-15-universal-aarch64-x86_64
           workspaces: |
             src-tauri
             driver
