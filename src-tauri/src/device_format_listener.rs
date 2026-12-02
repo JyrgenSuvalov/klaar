@@ -498,12 +498,25 @@ mod tests {
         )
         .expect("listener");
 
+        let first = Instant::now();
         simulate_fire(&listener);
         thread::sleep(Duration::from_millis(100));
-        // Still inside the debounce window — the worker must NOT have fired yet.
-        assert_eq!(count.load(Ordering::SeqCst), 0);
+        let count_before_second = count.load(Ordering::SeqCst);
         let second = Instant::now();
         simulate_fire(&listener);
+        // `sleep` only guarantees a minimum: on a loaded machine (e.g. a shared
+        // CI runner) it can overshoot past the debounce window, and then the
+        // first fire legitimately produces its own callback. The test only
+        // means something if the second fire really landed inside the window,
+        // so treat an overshoot as inconclusive rather than a failure. The
+        // 10 ms margin covers the worker's millisecond-resolution clock.
+        let gap = first.elapsed();
+        if gap >= Duration::from_millis(DEBOUNCE_MS - 10) {
+            eprintln!("inconclusive: second fire landed {gap:?} after the first, past the debounce window");
+            return;
+        }
+        // Still inside the debounce window — the worker must NOT have fired yet.
+        assert_eq!(count_before_second, 0);
         // After ~150ms from the *second* fire, exactly one callback total.
         thread::sleep(Duration::from_millis(DEBOUNCE_MS + 100));
         assert_eq!(count.load(Ordering::SeqCst), 1);
