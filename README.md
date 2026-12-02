@@ -43,7 +43,7 @@ steps and uninstall instructions.
 Requirements:
 
 - macOS 13+ on Apple Silicon or Intel
-- Rust (stable, via [rustup](https://rustup.rs/))
+- Rust via [rustup](https://rustup.rs/) (the version is pinned in `rust-toolchain.toml` and installed automatically)
 - [pnpm](https://pnpm.io/) and Node 20+
 - Xcode Command Line Tools
 

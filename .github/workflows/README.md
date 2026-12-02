@@ -26,10 +26,10 @@ This directory contains the release automation for Klaar.
 ### `release.yml` — build + draft release
 
 - **Trigger:** `workflow_dispatch` and `push` of tags matching `v*`.
-- **Runner:** `macos-14` (Apple Silicon).
+- **Runner:** `macos-15` (Apple Silicon).
 - **What it does:**
   1. Verifies `package.json.version` matches the tag.
-  2. Sets up Node 24 / pnpm and Rust stable with both Darwin targets.
+  2. Sets up Node 24 / pnpm and the Rust version pinned in `rust-toolchain.toml` (both Darwin targets).
   3. Runs gates: `pnpm typecheck`, `pnpm lint`, `pnpm test`,
      `cargo test --workspace` (per workspace).
   4. Runs `pnpm build:release:universal`.
@@ -45,7 +45,7 @@ This directory contains the release automation for Klaar.
    version, and run.
 3. Wait for `release-prepare` to finish; it will dispatch `release` for
    the new tag automatically.
-4. Wait for `release` to finish (~10–15 min on `macos-14`).
+4. Wait for `release` to finish (~10–15 min on `macos-15`).
 5. Open the **Releases** tab, find the draft, review the auto-generated
    notes and the attached DMG, then click **Publish release**.
 

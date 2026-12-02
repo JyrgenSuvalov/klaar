@@ -30,7 +30,7 @@ jobs:
           echo "Version OK: $VERSION"
 
       - name: Checkout main
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           fetch-depth: 0
@@ -103,8 +103,10 @@ jobs:
           mv src-tauri/Cargo.toml.new src-tauri/Cargo.toml
           echo "src-tauri/Cargo.toml -> $VERSION"
 
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust (version from rust-toolchain.toml)
+        run: |
+          rustup toolchain install
+          rustc --version
 
       - name: Refresh src-tauri/Cargo.lock
         run: |
