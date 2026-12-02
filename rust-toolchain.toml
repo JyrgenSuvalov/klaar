@@ -1,0 +1,9 @@
+# One Rust version for local builds, CI and releases, so a new stable
+# release (and its new clippy lints) can't break builds unannounced.
+# Bump deliberately: update `channel`, fix any new clippy findings, then commit.
+[toolchain]
+channel = "1.100.0"
+profile = "minimal"
+components = ["clippy", "rustfmt"]
+# Both macOS arches: release.yml builds a universal binary.
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]

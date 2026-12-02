@@ -29,7 +29,7 @@ This directory contains the release automation for Klaar.
 - **Runner:** `macos-15` (Apple Silicon).
 - **What it does:**
   1. Verifies `package.json.version` matches the tag.
-  2. Sets up Node 24 / pnpm and Rust stable with both Darwin targets.
+  2. Sets up Node 24 / pnpm and the Rust version pinned in `rust-toolchain.toml` (both Darwin targets).
   3. Runs gates: `pnpm typecheck`, `pnpm lint`, `pnpm test`,
      `cargo test --workspace` (per workspace).
   4. Runs `pnpm build:release:universal`.
