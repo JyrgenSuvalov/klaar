@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ModalShell, ModalHeader, ModalBody, ModalFooter, ModalButton } from "./ModalShell";
+import { normalizeRebootError } from "./types";
 
 interface Props {
   /** Retry succeeded (driver now enumerable). */
@@ -24,12 +25,16 @@ export function DriverLoadFallbackDialog({ onDriverReady, onDismiss }: Props) {
     setRestarting(true);
     setToast(null);
     try {
-      await invoke("restart_mac");
+      // Asks System Events for a restart; macOS shows its own confirmation.
+      await invoke("request_reboot");
       // OS is rebooting — nothing more to do.
-    } catch (e) {
-      console.error("[onboarding] restart_mac failed:", e);
-      setToast("Please restart your Mac via the Apple menu.");
+    } catch (raw) {
       setRestarting(false);
+      const e = normalizeRebootError(raw);
+      // Cancelling the macOS confirmation just leaves the dialog as it was.
+      if (e.kind === "UserCancelled") return;
+      console.error("[onboarding] request_reboot failed:", e.message);
+      setToast("Please restart your Mac via the Apple menu.");
     }
   };
 

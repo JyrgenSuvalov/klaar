@@ -36,6 +36,10 @@ export interface FakeBackend {
   installErrors: unknown[];
   /** Number of `install_driver` calls. */
   installs: number;
+  /** Rejections for the next `request_reboot` calls, in order; empty → success. */
+  rebootErrors: unknown[];
+  /** Number of `request_reboot` calls. */
+  reboots: number;
   /** Deliver a backend event to the frontend's listeners. */
   emit: (event: string, payload?: unknown) => Promise<void>;
 }
@@ -58,6 +62,8 @@ export function installFakeBackend(initial: Partial<FakeBackend> = {}): FakeBack
     failing: new Set(),
     installErrors: [],
     installs: 0,
+    rebootErrors: [],
+    reboots: 0,
     emit: async (event, payload) => {
       act(() => {
         for (const handler of listeners.get(event) ?? []) {
@@ -86,6 +92,10 @@ export function installFakeBackend(initial: Partial<FakeBackend> = {}): FakeBack
         if (fake.installErrors.length > 0) throw fake.installErrors.shift();
         fake.driverFilePresent = true;
         fake.installedVersion = fake.bundledVersion;
+        return null;
+      case "request_reboot":
+        fake.reboots++;
+        if (fake.rebootErrors.length > 0) throw fake.rebootErrors.shift();
         return null;
       case "read_onboarding_state":
         if (fake.onboardingFile === "corrupt") throw new Error("expected value at line 1");

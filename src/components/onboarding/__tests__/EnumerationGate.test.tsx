@@ -93,6 +93,27 @@ describe("driver enumeration", () => {
     await expectScreen(MAIN);
   });
 
+  it("Restart Now asks macOS to restart; cancelling or failing keeps the dialog", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    fake.driverInstalled = false;
+    fake.rebootErrors.push({ kind: "UserCancelled" }, { kind: "OsascriptFailed", message: "-1743" });
+    renderGate();
+    await expectScreen(SCREEN.loadPending);
+    const restart = () => screen.getByRole("button", { name: /^Restart/ });
+
+    fireEvent.click(restart());
+    await settle();
+    expect(fake.reboots).toBe(1);
+    expect(screen.queryByText(/Apple menu/)).toBeNull();
+    expect(restart().textContent).toBe("Restart Now");
+
+    fireEvent.click(restart());
+    await settle();
+    expect(fake.reboots).toBe(2);
+    expect(screen.getByText("Please restart your Mac via the Apple menu.")).toBeDefined();
+    await expectScreen(SCREEN.loadPending);
+  });
+
   it("re-checks when the device list changes", async () => {
     renderGate();
     await expectScreen(MAIN);

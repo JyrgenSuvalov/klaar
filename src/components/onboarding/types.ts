@@ -26,6 +26,28 @@ export function normalizeInstallError(raw: unknown): InstallError {
   return { kind: "CopyFailed", message: String(raw) };
 }
 
+/**
+ * Structured error returned by `request_reboot`. Mirrors
+ * `src-tauri/src/commands/system.rs::RebootError`.
+ */
+export type RebootError =
+  | { kind: "UserCancelled" }
+  | { kind: "OsascriptFailed"; message: string };
+
+/** Map whatever `request_reboot` rejected with onto a `RebootError`. */
+export function normalizeRebootError(raw: unknown): RebootError {
+  if (raw && typeof raw === "object" && "kind" in raw) {
+    const e = raw as { kind: string; message?: string };
+    switch (e.kind) {
+      case "UserCancelled":
+        return { kind: "UserCancelled" };
+      case "OsascriptFailed":
+        return { kind: "OsascriptFailed", message: e.message ?? "" };
+    }
+  }
+  return { kind: "OsascriptFailed", message: String(raw) };
+}
+
 export type OnboardingScreen =
   | { kind: "install-needed" }
   | { kind: "post-install-apps" }

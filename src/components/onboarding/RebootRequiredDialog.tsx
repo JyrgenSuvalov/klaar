@@ -2,14 +2,7 @@ import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ModalShell, ModalHeader, ModalBody, ModalFooter, ModalButton } from "./ModalShell";
 import { setRebootPending } from "@/store/onboardingPersistedStore";
-
-/**
- * Structured error returned by the `request_reboot` Tauri command. Mirrors
- * `src-tauri/src/commands/system.rs::RebootError`.
- */
-type RebootError =
-  | { kind: "UserCancelled" }
-  | { kind: "OsascriptFailed"; message: string };
+import { normalizeRebootError } from "./types";
 
 interface Props {
   /**
@@ -50,7 +43,7 @@ export function RebootRequiredDialog({ onLater }: Props) {
       // If `request_reboot` succeeds, the system reboot is initiated. The app
       // process is about to die. We deliberately do NOT call `onLater` here.
     } catch (raw) {
-      const e = normalize(raw);
+      const e = normalizeRebootError(raw);
       if (e.kind === "UserCancelled") {
         // User dismissed macOS's confirmation dialog — keep the modal open
         // so they can retry without losing context.
@@ -119,17 +112,4 @@ export function RebootRequiredDialog({ onLater }: Props) {
       </ModalFooter>
     </ModalShell>
   );
-}
-
-function normalize(raw: unknown): RebootError {
-  if (raw && typeof raw === "object" && "kind" in raw) {
-    const e = raw as { kind: string; message?: string };
-    switch (e.kind) {
-      case "UserCancelled":
-        return { kind: "UserCancelled" };
-      case "OsascriptFailed":
-        return { kind: "OsascriptFailed", message: e.message ?? "" };
-    }
-  }
-  return { kind: "OsascriptFailed", message: String(raw) };
 }
