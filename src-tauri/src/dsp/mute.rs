@@ -39,26 +39,24 @@ fn mute_coeff(tau: f32, sample_rate: f32) -> f32 {
     1.0 - (-1.0 / (tau * sample_rate)).exp()
 }
 
-/// Click-free mute gain stage. Owned exclusively by the output render
-/// callback; reads the intent flag `DspParams::mute_target` and one-pole
-/// smooths toward it with asymmetric time constants.
-pub struct MuteStage {
-    params: Arc<DspParams>,
-    /// Current smoothed gain. Audio-thread private. Starts at 1.0 (unmuted).
+/// Click-free gain ramp toward a target of 0.0 (silent) or 1.0 (pass),
+/// with the mute stage's asymmetric time constants: fast toward silence,
+/// gentle on the way back. Audio-thread private state; no atomics.
+pub struct GainRamp {
+    /// Current smoothed gain.
     current: f32,
     /// Sample rate the coefficients were last computed for.
     coeff_sr: f32,
-    /// Cached one-pole coefficient for the 2 ms mute-on ramp.
+    /// Cached one-pole coefficient for the 2 ms ramp toward silence.
     coeff_on: f32,
-    /// Cached one-pole coefficient for the 10 ms mute-off ramp.
+    /// Cached one-pole coefficient for the 10 ms ramp back to unity.
     coeff_off: f32,
 }
 
-impl MuteStage {
-    pub fn new(params: Arc<DspParams>, sample_rate: f32) -> Self {
+impl GainRamp {
+    /// A ramp settled at unity gain (a bit-exact no-op).
+    pub fn new(sample_rate: f32) -> Self {
         Self {
-            params,
-            // Starts unmuted and settled — first sample is a no-op.
             current: 1.0,
             coeff_sr: sample_rate,
             coeff_on: mute_coeff(TAU_MUTE_ON, sample_rate),
@@ -66,26 +64,29 @@ impl MuteStage {
         }
     }
 
-    /// Apply the smoothed mute gain to every sample in `buffer` in place.
+    /// Whether the gain has settled at exactly 0.0.
+    #[inline]
+    pub fn is_silent(&self) -> bool {
+        self.current == 0.0
+    }
+
+    /// Ramp toward `target` across `buffer`, applying the gain in place.
     ///
     /// Real-time safety: no allocation, no lock, no log, no syscall. When
-    /// settled to 1.0 the multiply is a no-op (×1.0), giving bit-identical
-    /// output to no mute stage at all.
+    /// settled at 1.0 the multiply is a no-op (×1.0), giving bit-identical
+    /// output.
     #[inline]
-    pub fn process(&mut self, buffer: &mut [f32], sample_rate: f32) {
+    pub fn process(&mut self, buffer: &mut [f32], sample_rate: f32, target: f32) {
         if sample_rate != self.coeff_sr {
             self.coeff_sr = sample_rate;
             self.coeff_on = mute_coeff(TAU_MUTE_ON, sample_rate);
             self.coeff_off = mute_coeff(TAU_MUTE_OFF, sample_rate);
         }
 
-        // Snapshot the intent once per buffer: it changes at most a few
-        // times per second, and this avoids hammering the cache line.
-        let target = DspParams::get_f32(&self.params.mute_target);
         let mut current = self.current;
         for s in buffer.iter_mut() {
-            // Asymmetric τ: mute-on (target < current) is the fast 2 ms ramp;
-            // mute-off (target > current) is the gentler 10 ms ramp.
+            // Asymmetric τ: toward silence (target < current) is the fast
+            // 2 ms ramp; back toward unity is the gentler 10 ms ramp.
             let coeff = if target < current {
                 self.coeff_on
             } else {
@@ -100,6 +101,32 @@ impl MuteStage {
             *s *= current;
         }
         self.current = current;
+    }
+}
+
+/// Click-free global mute. Owned exclusively by the output render callback;
+/// reads the intent flag `DspParams::mute_target` and ramps toward it.
+pub struct MuteStage {
+    params: Arc<DspParams>,
+    ramp: GainRamp,
+}
+
+impl MuteStage {
+    pub fn new(params: Arc<DspParams>, sample_rate: f32) -> Self {
+        Self {
+            params,
+            ramp: GainRamp::new(sample_rate),
+        }
+    }
+
+    /// Apply the smoothed mute gain to every sample in `buffer` in place.
+    /// Real-time safe.
+    #[inline]
+    pub fn process(&mut self, buffer: &mut [f32], sample_rate: f32) {
+        // Snapshot the intent once per buffer: it changes at most a few
+        // times per second, and this avoids hammering the cache line.
+        let target = DspParams::get_f32(&self.params.mute_target);
+        self.ramp.process(buffer, sample_rate, target);
     }
 }
 
@@ -147,7 +174,7 @@ mod tests {
     fn mute_off_ramp_reaches_unity_and_is_monotonic() {
         let mut mute = stage();
         // Start fully muted so the unmute ramps from 0 → 1.
-        mute.current = 0.0;
+        mute.ramp.current = 0.0;
         mute.params.set_muted(false);
 
         let n = (SR * 0.060) as usize; // 60 ms (~6 τ)
@@ -178,19 +205,19 @@ mod tests {
         mute.params.set_muted(true);
         let mut buf = vec![1.0_f32; (SR * 0.050) as usize];
         mute.process(&mut buf, SR);
-        assert_eq!(mute.current, 0.0, "must snap to exact 0.0 after settling");
+        assert_eq!(mute.ramp.current, 0.0, "must snap to exact 0.0 after settling");
 
         mute.params.set_muted(false);
         let mut buf = vec![1.0_f32; (SR * 0.200) as usize];
         mute.process(&mut buf, SR);
-        assert_eq!(mute.current, 1.0, "must snap to exact 1.0 after settling");
+        assert_eq!(mute.ramp.current, 1.0, "must snap to exact 1.0 after settling");
     }
 
     /// Settled unmuted, the stage is a bit-exact pass-through.
     #[test]
     fn settled_unmuted_is_no_op() {
         let mut mute = stage();
-        assert_eq!(mute.current, 1.0);
+        assert_eq!(mute.ramp.current, 1.0);
 
         let mut buf: Vec<f32> = (0..256)
             .map(|i| (i as f32 / 256.0 * std::f32::consts::TAU).sin() * 0.7)
@@ -206,10 +233,10 @@ mod tests {
     #[test]
     fn coeffs_recompute_on_sample_rate_change() {
         let mut mute = stage();
-        let initial_on = mute.coeff_on;
+        let initial_on = mute.ramp.coeff_on;
         let mut buf = vec![1.0_f32; 64];
         mute.process(&mut buf, 96_000.0);
-        assert_ne!(mute.coeff_on, initial_on, "coefficients must follow the sample rate");
-        assert_eq!(mute.coeff_sr, 96_000.0);
+        assert_ne!(mute.ramp.coeff_on, initial_on, "coefficients must follow the sample rate");
+        assert_eq!(mute.ramp.coeff_sr, 96_000.0);
     }
 }

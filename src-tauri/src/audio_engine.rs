@@ -19,9 +19,10 @@ use std::sync::Arc;
 
 use crate::device_manager::{get_device_id_by_uid, get_device_sample_rate_by_uid};
 use crate::engine_state::AudioEngineState;
-use crate::dsp::mute::MuteStage;
+use crate::dsp::mute::{GainRamp, MuteStage};
 use crate::dsp::{DspParams, ProcessorChain};
 use crate::dsp::spectrum::{create_spectrum_pair, SpectrumReader};
+use crate::recording_manager::ClipBlock;
 use crate::rt::AudioRing;
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -322,15 +323,20 @@ fn linear_to_db(linear: f32) -> f32 {
 /// Per block:
 /// 1. Pull the live mic from the input ring (silence on underrun).
 /// 2. If recording, append that raw mic block to the take.
-/// 3. If a listen-back clip is playing, run the clip (not the mic) through
-///    the chain and send it to the headphone monitor; the virtual mic gets
-///    silence. Otherwise run the mic through the chain (when processing is
-///    on) and the mute stage, and send it to the virtual mic.
+/// 3. If a listen-back clip is pending, fade the virtual mic out; once it is
+///    silent, run the clip (not the mic) through the chain and send it to
+///    the headphone monitor whenever the monitor has room, keeping the
+///    virtual mic silent. Otherwise run the mic through the chain (when
+///    processing is on) and the mute stage, fading back in after a clip, and
+///    send it to the virtual mic.
 pub(crate) struct OutputRenderer {
     state: Arc<AudioEngineState>,
     mic: Arc<AudioRing>,
     chain: ProcessorChain,
     mute: MuteStage,
+    /// Fades the virtual mic out before a clip and back in after it, so the
+    /// call hears no click at either end.
+    listen_back_fade: GainRamp,
     sample_rate: f32,
 }
 
@@ -342,13 +348,20 @@ impl OutputRenderer {
         mute: MuteStage,
         sample_rate: f32,
     ) -> Self {
-        Self { state, mic, chain, mute, sample_rate }
+        Self {
+            state,
+            mic,
+            chain,
+            mute,
+            listen_back_fade: GainRamp::new(sample_rate),
+            sample_rate,
+        }
     }
 
     /// Fill `out` with the next block for the virtual mic. Real-time safe.
     #[inline]
     pub(crate) fn render(&mut self, out: &mut [f32]) {
-        let Self { state, mic, chain, mute, sample_rate } = self;
+        let Self { state, mic, chain, mute, listen_back_fade: fade, sample_rate } = self;
         let sr = *sample_rate;
         let processing = state.processing_enabled.load(Ordering::Relaxed);
 
@@ -361,29 +374,55 @@ impl OutputRenderer {
         // settings, and is never processed twice on playback.
         state.with_recording(|take| take.push(out));
 
-        let played_clip = state
-            .with_playback(|playback| {
-                if !playback.next_block(out) {
-                    return false;
-                }
+        // The clip may only start once the virtual mic has faded out: until
+        // then `out` still carries the live signal being faded.
+        let clip = state.with_playback(|playback| {
+            let block = playback.next_block(out, fade.is_silent());
+            if block == ClipBlock::Played {
                 run_chain(chain, state, out, processing, sr);
                 playback.monitor().push(out);
-                true
-            })
-            .unwrap_or(false);
+            }
+            block
+        });
 
-        if played_clip {
-            // Meter what the user is listening to, then keep the clip off
-            // the call.
-            state.set_output_peak(linear_to_db(peak_linear(out)));
-            out.fill(0.0);
-        } else {
-            run_chain(chain, state, out, processing, sr);
-            // Mute holds whether or not processing is on.
-            mute.process(out, sr);
-            state.set_output_peak(linear_to_db(peak_linear(out)));
+        match clip {
+            Some(ClipBlock::Played) => {
+                // Meter what the user is listening to, then keep the clip
+                // off the call.
+                state.set_output_peak(linear_to_db(peak_linear(out)));
+                out.fill(0.0);
+            }
+            Some(ClipBlock::Waiting) if fade.is_silent() => {
+                // Headphones are behind; hold the clip and the call silent.
+                out.fill(0.0);
+            }
+            Some(ClipBlock::Waiting) => render_live(chain, mute, fade, state, out, processing, sr, 0.0),
+            Some(ClipBlock::Exhausted) | None => {
+                render_live(chain, mute, fade, state, out, processing, sr, 1.0)
+            }
         }
     }
+}
+
+/// The live-mic path: chain (when processing is on), then mute, then the
+/// listen-back fade toward `fade_target`, then the output meter.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn render_live(
+    chain: &mut ProcessorChain,
+    mute: &mut MuteStage,
+    fade: &mut GainRamp,
+    state: &AudioEngineState,
+    out: &mut [f32],
+    processing: bool,
+    sr: f32,
+    fade_target: f32,
+) {
+    run_chain(chain, state, out, processing, sr);
+    // Mute holds whether or not processing is on.
+    mute.process(out, sr);
+    fade.process(out, sr, fade_target);
+    state.set_output_peak(linear_to_db(peak_linear(out)));
 }
 
 /// Run `buf` through the chain when processing is on and publish its
@@ -533,17 +572,104 @@ mod tests {
         assert_eq!(drain(&take), input);
     }
 
+    /// Hand `clip` to the renderer and render silent-mic blocks until the
+    /// virtual mic has faded out and the clip has started. Returns the
+    /// playback and how many blocks of mic silence the chain saw first.
+    fn start_playback(rig: &mut Rig, clip: &[f32]) -> (Arc<Playback>, usize) {
+        let playback = Arc::new(Playback::new(clip, SR as u32));
+        rig.state.set_playback(playback.clone());
+        let mut fade_blocks = 0;
+        while playback.monitor().is_empty() {
+            assert!(fade_blocks < 100, "clip never started");
+            rig.render(&[0.0; BLOCK]);
+            fade_blocks += 1;
+        }
+        // The last of those blocks is the clip's first block.
+        (playback, fade_blocks - 1)
+    }
+
+    fn is_silent(block: &[f32]) -> bool {
+        block.iter().all(|&s| s == 0.0)
+    }
+
     #[test]
     fn playback_goes_to_the_monitor_and_the_virtual_mic_gets_silence() {
         let mut rig = Rig::new(false);
-        let clip = sine(BLOCK, 0.7);
-        let playback = Arc::new(Playback::new(&clip));
-        rig.state.set_playback(playback.clone());
+        let clip = sine(BLOCK * 2, 0.7);
+        let (playback, _) = start_playback(&mut rig, &clip);
 
         let out = rig.render(&vec![0.3; BLOCK]);
 
-        assert!(out.iter().all(|&s| s == 0.0), "clip or mic leaked to the virtual mic");
+        assert!(is_silent(&out), "clip or mic leaked to the virtual mic");
         assert_eq!(drain(playback.monitor()), clip);
+    }
+
+    #[test]
+    fn virtual_mic_fades_out_before_the_clip_starts() {
+        let mut rig = Rig::new(false);
+        let playback = Arc::new(Playback::new(&[0.7; BLOCK], SR as u32));
+        rig.state.set_playback(playback.clone());
+
+        let mut faded = Vec::new();
+        while !rig.renderer.listen_back_fade.is_silent() {
+            assert!(faded.len() < BLOCK * 20, "fade never completed");
+            faded.extend(rig.render(&[0.5; BLOCK]));
+            assert!(playback.monitor().is_empty(), "clip started before the fade-out ended");
+        }
+
+        assert!(faded[0] > 0.45, "fade starts from the live level, got {}", faded[0]);
+        assert_eq!(*faded.last().unwrap(), 0.0);
+        assert!(faded.windows(2).all(|w| w[1] <= w[0]), "fade-out must be monotonic");
+        // The 2 ms ramp: done within ~20 ms, not an abrupt cut.
+        assert!(faded.len() > 1 && faded.len() <= BLOCK * 4, "fade took {} samples", faded.len());
+
+        rig.render(&[0.5; BLOCK]);
+        assert_eq!(drain(playback.monitor()), vec![0.7; BLOCK]);
+    }
+
+    #[test]
+    fn live_mic_fades_back_in_when_the_clip_ends_without_a_backlog() {
+        let mut rig = Rig::new(false);
+        let (playback, _) = start_playback(&mut rig, &vec![0.7; BLOCK + BLOCK / 2]);
+
+        // Second half block of the clip.
+        let out = rig.render(&vec![0.1; BLOCK]);
+        assert!(is_silent(&out));
+        assert!(rig.mic.is_empty(), "mic must be drained during playback");
+
+        let mut resumed = Vec::new();
+        for _ in 0..30 {
+            resumed.extend(rig.render(&[0.4; BLOCK]));
+        }
+        assert!(resumed[0] < 0.01, "live mic must not snap back, got {}", resumed[0]);
+        assert!(resumed.windows(2).all(|w| w[1] >= w[0]), "fade-in must be monotonic");
+        assert_eq!(&resumed[resumed.len() - BLOCK..], &[0.4; BLOCK][..], "back to the bit-exact live mic");
+
+        drain(playback.monitor());
+        assert!(playback.is_finished());
+    }
+
+    #[test]
+    fn clip_follows_the_headphones_without_losing_samples() {
+        let mut rig = Rig::new(false);
+        // Longer than the monitor ring, and the headphones take nothing for a
+        // while (a slow-starting Bluetooth device, say).
+        let clip: Vec<f32> = (0..BLOCK * 48).map(|i| i as f32 / (BLOCK * 48) as f32).collect();
+        let (playback, _) = start_playback(&mut rig, &clip);
+
+        for _ in 0..100 {
+            let out = rig.render(&[0.3; BLOCK]);
+            assert!(is_silent(&out), "virtual mic must stay silent while the clip waits");
+        }
+        let mut heard = drain(playback.monitor());
+        assert!(heard.len() < clip.len(), "clip advanced past what the headphones could take");
+
+        // Now the headphones take every block as it comes.
+        while !playback.is_finished() {
+            rig.render(&[0.3; BLOCK]);
+            heard.extend(drain(playback.monitor()));
+        }
+        assert_eq!(heard, clip, "every sample delivered, in order");
     }
 
     #[test]
@@ -551,15 +677,17 @@ mod tests {
         let mut rig = Rig::new(true);
         rig.make_chain_audible();
         let clip = sine(BLOCK * 4, 0.9);
-        let playback = Arc::new(Playback::new(&clip));
-        rig.state.set_playback(playback.clone());
-
-        for _ in 0..4 {
-            rig.render(&vec![0.0; BLOCK]);
+        let (playback, fade_blocks) = start_playback(&mut rig, &clip);
+        for _ in 0..3 {
+            rig.render(&[0.0; BLOCK]);
         }
 
-        // The same clip through one fresh chain, block by block.
+        // The same clip through one fresh chain, block by block, after the
+        // same run of mic silence the renderer's chain saw during the fade.
         let mut reference = ProcessorChain::new(rig.params.clone(), SR);
+        for _ in 0..fade_blocks {
+            reference.process(&mut [0.0; BLOCK], SR);
+        }
         let mut expected = clip.clone();
         for block in expected.chunks_mut(BLOCK) {
             reference.process(block, SR);
@@ -573,35 +701,14 @@ mod tests {
         let mut rig = Rig::new(false);
         rig.params.set_muted(true);
         let clip = vec![0.25; BLOCK];
-        let playback = Arc::new(Playback::new(&clip));
-        rig.state.set_playback(playback.clone());
-
-        rig.render(&vec![0.0; BLOCK]);
+        let (playback, _) = start_playback(&mut rig, &clip);
         assert_eq!(drain(playback.monitor()), clip);
-    }
-
-    #[test]
-    fn live_mic_resumes_when_the_clip_ends_without_a_backlog() {
-        let mut rig = Rig::new(false);
-        let playback = Arc::new(Playback::new(&vec![0.7; BLOCK + BLOCK / 2]));
-        rig.state.set_playback(playback.clone());
-
-        for _ in 0..2 {
-            let out = rig.render(&vec![0.1; BLOCK]);
-            assert!(out.iter().all(|&s| s == 0.0));
-            assert!(rig.mic.is_empty(), "mic must be drained during playback");
-        }
-
-        let live = sine(BLOCK, 0.4);
-        assert_eq!(rig.render(&live), live, "live mic back once the clip is exhausted");
-        drain(playback.monitor());
-        assert!(playback.is_finished());
     }
 
     #[test]
     fn recording_during_playback_records_the_mic_not_the_clip() {
         let mut rig = Rig::new(false);
-        rig.state.set_playback(Arc::new(Playback::new(&vec![0.7; BLOCK])));
+        rig.state.set_playback(Arc::new(Playback::new(&vec![0.7; BLOCK], SR as u32)));
         let take = Arc::new(AudioRing::new(BLOCK));
         rig.state.set_recording(Some(take.clone()));
 

@@ -9,9 +9,9 @@
 ///   output render callback, which runs it through the DSP chain once (as
 ///   the call would hear it) and pushes the result to a monitoring ring. A
 ///   separate CoreAudio output unit on the user's headphone device plays
-///   that ring. The virtual mic carries silence meanwhile. The clip plays
-///   once; [`RecordingManager::poll_playback`] notices the end and releases
-///   the headphone unit.
+///   that ring. The virtual mic fades to silence meanwhile. The clip plays
+///   once, at the pace the headphones take it; [`RecordingManager::poll_playback`]
+///   notices the end and releases the headphone unit.
 ///
 /// All IPC commands run on non-real-time threads. Buffers cross to the audio
 /// threads only via `AudioEngineState`'s handoff slots and the `Arc`
@@ -20,6 +20,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use coreaudio::audio_unit::audio_format::LinearPcmFlags;
 use coreaudio::audio_unit::macos_helpers::audio_unit_from_device_id;
@@ -36,9 +37,27 @@ use crate::rt::AudioRing;
 /// enough to absorb scheduling jitter between the two devices.
 const MONITOR_RING_CAPACITY: usize = 8192;
 
+/// How long past the clip's own length a playback may run before
+/// `poll_playback` gives up on it. Covers a slow-starting output (Bluetooth
+/// headsets can take a good fraction of a second) plus the monitor ring's
+/// latency; it only matters when the headphones stop taking audio.
+const PLAYBACK_GRACE: Duration = Duration::from_secs(2);
+
 // ────────────────────────────────────────────────────────────────────────────
 // Playback — shared between the command thread and two audio callbacks
 // ────────────────────────────────────────────────────────────────────────────
+
+/// What the render callback did with one block of a [`Playback`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClipBlock {
+    /// The next stretch of the clip was written to the block.
+    Played,
+    /// The clip has more to play but the caller isn't ready or the monitor
+    /// ring has no room for a block; the block was left untouched.
+    Waiting,
+    /// The whole clip has been played; the block was left untouched.
+    Exhausted,
+}
 
 /// One listen-back of a recording.
 ///
@@ -52,29 +71,40 @@ pub struct Playback {
     monitor: AudioRing,
     /// Set by the render callback once `clip` has run dry.
     clip_done: AtomicBool,
+    /// Real-time length of the whole clip.
+    duration: Duration,
 }
 
 impl Playback {
-    pub fn new(samples: &[f32]) -> Self {
+    pub fn new(samples: &[f32], sample_rate: u32) -> Self {
         Self {
             clip: AudioRing::filled_with(samples),
             monitor: AudioRing::new(MONITOR_RING_CAPACITY),
             clip_done: AtomicBool::new(false),
+            duration: Duration::from_secs_f64(samples.len() as f64 / f64::from(sample_rate.max(1))),
         }
     }
 
-    /// Render callback: fill `out` with the next stretch of the clip,
-    /// padding a short final block with silence. Returns `false`, leaving
-    /// `out` untouched, once the clip is exhausted. Real-time safe.
+    /// Render callback: write the next stretch of the clip into `out`,
+    /// padding a short final block with silence.
+    ///
+    /// The clip only advances when `ready` and the monitor ring has room for
+    /// the whole block, so it plays at the pace the headphones take it and
+    /// no sample is dropped when they start late or stall. Real-time safe.
     #[inline]
-    pub fn next_block(&self, out: &mut [f32]) -> bool {
-        let n = self.clip.pop(out);
-        if n == 0 {
+    pub fn next_block(&self, out: &mut [f32], ready: bool) -> ClipBlock {
+        if self.clip.is_empty() {
             self.clip_done.store(true, Ordering::Release);
-            return false;
+            return ClipBlock::Exhausted;
         }
+        let room = self.monitor.capacity() - self.monitor.len();
+        // A block bigger than the whole ring can never fit; take what does.
+        if !ready || room < out.len().min(self.monitor.capacity()) {
+            return ClipBlock::Waiting;
+        }
+        let n = self.clip.pop(out);
         out[n..].fill(0.0);
-        true
+        ClipBlock::Played
     }
 
     /// The processed-clip ring: pushed by the render callback, popped by the
@@ -89,6 +119,13 @@ impl Playback {
     pub fn is_finished(&self) -> bool {
         self.clip_done.load(Ordering::Acquire) && self.monitor.is_empty()
     }
+}
+
+/// Whether a playback that has been running for `elapsed` is over: nothing
+/// is rendering it, it has played out, or it has overrun its length by more
+/// than [`PLAYBACK_GRACE`] (the headphones stopped taking audio).
+fn playback_over(playback: &Playback, rendering: bool, elapsed: Duration) -> bool {
+    !rendering || playback.is_finished() || elapsed > playback.duration + PLAYBACK_GRACE
 }
 
 /// Copy out everything currently in `ring`.
@@ -107,6 +144,7 @@ fn drain(ring: &AudioRing) -> Vec<f32> {
 struct ActivePlayback {
     unit: AudioUnit,
     playback: Arc<Playback>,
+    started: Instant,
 }
 
 /// Manages record and playback lifecycle.
@@ -274,11 +312,15 @@ impl RecordingManager {
             ));
         }
 
-        let playback = Arc::new(Playback::new(&samples));
+        let playback = Arc::new(Playback::new(&samples, engine_sr));
         let unit = open_headphone_unit(output_device_uid, engine_sr, playback.clone())?;
 
         engine_state.set_playback(playback.clone());
-        self.playback = Some(ActivePlayback { unit, playback });
+        self.playback = Some(ActivePlayback {
+            unit,
+            playback,
+            started: Instant::now(),
+        });
 
         log::info!(
             "Playback started (through DSP chain): recording={recording_id}, device={output_device_uid}"
@@ -302,8 +344,9 @@ impl RecordingManager {
     }
 
     /// Report whether playback is still running, tearing it down if it has
-    /// ended: the clip played out, or the engine stopped (or never ran) so
-    /// nothing is rendering it.
+    /// ended: the clip played out, the engine stopped (or never ran) so
+    /// nothing is rendering it, or the headphones stopped taking audio and
+    /// the clip overran its length by more than [`PLAYBACK_GRACE`].
     pub fn poll_playback(
         &mut self,
         engine_state: &AudioEngineState,
@@ -313,7 +356,7 @@ impl RecordingManager {
             return false;
         };
         let rendering = engine_running && engine_state.is_playback_set();
-        if rendering && !active.playback.is_finished() {
+        if !playback_over(&active.playback, rendering, active.started.elapsed()) {
             return true;
         }
         self.stop_playback(engine_state);
@@ -535,32 +578,83 @@ mod tests {
 
     #[test]
     fn playback_plays_the_clip_once_then_reports_done() {
-        let pb = Playback::new(&[1.0, 2.0, 3.0, 4.0, 5.0]);
+        let pb = Playback::new(&[1.0, 2.0, 3.0, 4.0, 5.0], SR);
         let mut block = [9.0f32; 3];
 
-        assert!(pb.next_block(&mut block));
+        assert_eq!(pb.next_block(&mut block, true), ClipBlock::Played);
         assert_eq!(block, [1.0, 2.0, 3.0]);
-        assert!(pb.next_block(&mut block));
+        assert_eq!(pb.next_block(&mut block, true), ClipBlock::Played);
         assert_eq!(block, [4.0, 5.0, 0.0], "short final block is padded with silence");
         assert!(!pb.is_finished(), "end not yet observed");
 
         block = [9.0; 3];
-        assert!(!pb.next_block(&mut block), "no looping");
+        assert_eq!(pb.next_block(&mut block, true), ClipBlock::Exhausted, "no looping");
         assert_eq!(block, [9.0; 3], "exhausted clip leaves the buffer alone");
         assert!(pb.is_finished());
     }
 
     #[test]
     fn playback_is_not_finished_until_the_monitor_drains() {
-        let pb = Playback::new(&[1.0]);
+        let pb = Playback::new(&[1.0], SR);
         let mut block = [0.0f32; 4];
-        assert!(pb.next_block(&mut block));
+        assert_eq!(pb.next_block(&mut block, true), ClipBlock::Played);
         pb.monitor().push(&block);
-        assert!(!pb.next_block(&mut block));
+        assert_eq!(pb.next_block(&mut block, true), ClipBlock::Exhausted);
         assert!(!pb.is_finished(), "headphones still have samples to play");
 
         let mut out = [0.0f32; 4];
         pb.monitor().pop(&mut out);
         assert!(pb.is_finished());
+    }
+
+    #[test]
+    fn zero_length_block_does_not_end_the_clip() {
+        let pb = Playback::new(&[1.0, 2.0], SR);
+        assert_ne!(pb.next_block(&mut [], true), ClipBlock::Exhausted);
+        assert!(!pb.is_finished());
+
+        let mut block = [0.0f32; 2];
+        assert_eq!(pb.next_block(&mut block, true), ClipBlock::Played);
+        assert_eq!(block, [1.0, 2.0]);
+    }
+
+    #[test]
+    fn clip_waits_while_not_ready_or_the_monitor_is_full() {
+        let pb = Playback::new(&[0.5; MONITOR_RING_CAPACITY * 2], SR);
+        let mut block = [9.0f32; 64];
+
+        assert_eq!(pb.next_block(&mut block, false), ClipBlock::Waiting);
+        assert_eq!(block, [9.0; 64], "waiting leaves the block alone");
+
+        pb.monitor().push(&[0.0; MONITOR_RING_CAPACITY - 63]);
+        assert_eq!(pb.next_block(&mut block, true), ClipBlock::Waiting, "63 free < 64");
+
+        let mut sink = [0.0f32; 1];
+        pb.monitor().pop(&mut sink);
+        assert_eq!(pb.next_block(&mut block, true), ClipBlock::Played);
+    }
+
+    #[test]
+    fn playback_over_when_unrendered_finished_or_overdue() {
+        let clip = [0.0; SR as usize]; // 1 s
+        let pb = Playback::new(&clip, SR);
+        let on_time = Duration::from_millis(500);
+
+        assert!(!playback_over(&pb, true, on_time));
+        assert!(playback_over(&pb, false, on_time), "engine stopped");
+        assert!(
+            !playback_over(&pb, true, Duration::from_secs(1) + PLAYBACK_GRACE),
+            "still within the grace period"
+        );
+        assert!(
+            playback_over(&pb, true, Duration::from_secs(1) + PLAYBACK_GRACE + Duration::from_millis(1)),
+            "headphones stalled: give up after length + grace"
+        );
+
+        let done = Playback::new(&[1.0], SR);
+        let mut block = [0.0f32; 1];
+        done.next_block(&mut block, true);
+        done.next_block(&mut block, true);
+        assert!(playback_over(&done, true, Duration::ZERO), "played out");
     }
 }
