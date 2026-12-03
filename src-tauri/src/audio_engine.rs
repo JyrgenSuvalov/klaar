@@ -19,6 +19,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use crate::device_manager::{get_device_id_by_uid, get_device_sample_rate_by_uid};
+use crate::engine_error::EngineError;
 use crate::engine_state::AudioEngineState;
 use crate::dsp::mute::{GainRamp, MuteStage};
 use crate::dsp::{DspParams, ProcessorChain};
@@ -72,8 +73,8 @@ impl AudioEngine {
 
     /// Start passthrough between `input_uid` and `output_uid`.
     ///
-    /// Returns a descriptive `Err` string on failure; the error is forwarded to the frontend.
-    pub fn start(&mut self, input_uid: &str, output_uid: &str) -> Result<SpectrumReader, String> {
+    /// Returns a typed `Err` on failure; the error is forwarded to the frontend.
+    pub fn start(&mut self, input_uid: &str, output_uid: &str) -> Result<SpectrumReader, EngineError> {
         // Always stop cleanly before (re-)starting
         self.stop();
 
@@ -82,10 +83,10 @@ impl AudioEngine {
         let output_sr = get_device_sample_rate_by_uid(output_uid)?;
 
         if (input_sr - output_sr).abs() > 0.5 {
-            return Err(format!(
-                "sample_rate_mismatch: input {input_sr:.0} Hz ≠ output {output_sr:.0} Hz. \
+            return Err(EngineError::SampleRateMismatch(format!(
+                "input {input_sr:.0} Hz ≠ output {output_sr:.0} Hz. \
                  Set both devices to the same sample rate in Audio MIDI Setup.",
-            ));
+            )));
         }
         let sample_rate = input_sr;
 
@@ -108,9 +109,9 @@ impl AudioEngine {
             // -66748 (kAudioHardwareNotRunningError) often means mic permission denied
             let s = e.to_string();
             if s.contains("66748") || s.contains("10863") {
-                "microphone_permission_denied".to_string()
+                EngineError::MicrophonePermissionDenied
             } else {
-                format!("Failed to open input device: {e}")
+                EngineError::Generic(format!("Failed to open input device: {e}"))
             }
         })?;
 
@@ -217,9 +218,9 @@ impl AudioEngine {
         input_au.start().map_err(|e| {
             let s = e.to_string();
             if s.contains("66748") || s.contains("10863") {
-                "microphone_permission_denied".to_string()
+                EngineError::MicrophonePermissionDenied
             } else {
-                format!("start input AudioUnit: {e}")
+                EngineError::Generic(format!("start input AudioUnit: {e}"))
             }
         })?;
         output_au

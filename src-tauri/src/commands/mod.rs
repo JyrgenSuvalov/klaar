@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 use crate::device_manager::{self, AudioDevice};
 use crate::device_monitor::DeviceMonitor;
+use crate::engine_error::EngineError;
 use crate::engine_state::{AudioEngineState, MeterData};
 use crate::audio_engine::AudioEngine;
 use crate::tray::{set_tray_state, TrayState};
@@ -209,7 +210,7 @@ pub async fn set_input_device<R: Runtime>(
     app: AppHandle<R>,
     handle: State<'_, EngineHandle>,
     settings_mgr: State<'_, SettingsManager>,
-) -> Result<bool, String> {
+) -> Result<bool, EngineError> {
     device_manager::validate_device_uid(&uid, true)?;
 
     // The selection is the user's intent and is kept even if the engine then
@@ -360,7 +361,7 @@ pub(crate) async fn try_start_engine<R: Runtime>(
     app: &AppHandle<R>,
     handle: &EngineHandle,
     input_uid: Option<String>,
-) -> Result<bool, String> {
+) -> Result<bool, EngineError> {
     let in_uid = match start_gate(handle.state.is_reboot_pending(), input_uid.as_deref()) {
         StartGate::BlockedForReboot => return Ok(false),
         StartGate::NoInput => {
@@ -393,7 +394,7 @@ pub(crate) async fn try_start_engine<R: Runtime>(
     // Resolve device IDs before starting (needed for monitor).
     let input_id = device_manager::get_device_id_by_uid(&in_uid)?;
     let output_id = device_manager::get_device_id_by_uid(out_uid)
-        .map_err(|_| "driver_missing".to_string())?;
+        .map_err(|_| EngineError::DriverMissing)?;
 
     log::info!("Starting audio engine: input={in_uid}, output={out_uid}");
 
@@ -893,8 +894,7 @@ pub(crate) fn classify_saved_input(
     }
 }
 
-/// Prefix the frontend matches to recognise an engine-start failure among
-/// the restore warnings.
+/// Prefix of the restore warning that logs an engine-start failure.
 const ENGINE_START_FAILED_PREFIX: &str = "Failed to start audio engine: ";
 
 /// Pure assembly of the `restore_session` answer.
@@ -907,7 +907,7 @@ pub(crate) fn finish_restore(
     loaded_profile_params: Option<AllDspParams>,
     mut warnings: Vec<String>,
     saved_input: &SavedInput,
-    start: Option<Result<bool, String>>,
+    start: Option<Result<bool, EngineError>>,
 ) -> RestoreSessionResult {
     let input_device_missing = matches!(saved_input, SavedInput::Unavailable(_));
     if let SavedInput::Unavailable(uid) = saved_input {
@@ -915,19 +915,20 @@ pub(crate) fn finish_restore(
             "Saved input device '{uid}' is not connected; it will be used when it reappears"
         ));
     }
-    let engine_started = match start {
-        Some(Ok(started)) => started,
+    let (engine_started, engine_start_error) = match start {
+        Some(Ok(started)) => (started, None),
         Some(Err(e)) => {
             warnings.push(format!("{ENGINE_START_FAILED_PREFIX}{e}"));
-            false
+            (false, Some(e))
         }
-        None => false,
+        None => (false, None),
     };
     RestoreSessionResult {
         settings,
         loaded_profile_params,
         warnings,
         engine_started,
+        engine_start_error,
         input_device_missing,
     }
 }
@@ -1011,6 +1012,8 @@ pub struct RestoreSessionResult {
     pub warnings: Vec<String>,
     /// Whether the engine is running when restore returns.
     pub engine_started: bool,
+    /// Why the attempted engine start failed, if it did.
+    pub engine_start_error: Option<EngineError>,
     /// The saved input device is set but not currently connected.
     pub input_device_missing: bool,
 }
@@ -1065,13 +1068,14 @@ mod restore_tests {
             None,
             vec![],
             &saved,
-            Some(Err("sample_rate_mismatch: 44100 vs 48000".into())),
+            Some(Err(EngineError::SampleRateMismatch("44100 vs 48000".into()))),
         );
         assert!(!r.engine_started);
         assert_eq!(
             r.warnings,
             vec!["Failed to start audio engine: sample_rate_mismatch: 44100 vs 48000".to_string()]
         );
+        assert_eq!(r.engine_start_error, Some(EngineError::SampleRateMismatch("44100 vs 48000".into())));
     }
 
     #[test]
@@ -1106,6 +1110,21 @@ mod restore_tests {
         let json = serde_json::to_value(&r).unwrap();
         assert_eq!(json["engineStarted"], false);
         assert_eq!(json["inputDeviceMissing"], false);
+        assert_eq!(json["engineStartError"], serde_json::Value::Null);
+
+        let saved = SavedInput::Available("mic".into());
+        let failed = finish_restore(
+            settings_with_input(Some("mic")),
+            None,
+            vec![],
+            &saved,
+            Some(Err(EngineError::MicrophonePermissionDeniedPersistent)),
+        );
+        let json = serde_json::to_value(&failed).unwrap();
+        assert_eq!(
+            json["engineStartError"],
+            serde_json::json!({ "kind": "microphone_permission_denied_persistent" })
+        );
     }
 }
 

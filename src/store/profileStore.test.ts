@@ -25,6 +25,7 @@ function restoreResult(overrides: Partial<RestoreSessionResult> = {}): RestoreSe
     loadedProfileParams: null,
     warnings: [],
     engineStarted: true,
+    engineStartError: null,
     inputDeviceMissing: false,
     ...overrides,
   };
@@ -93,10 +94,11 @@ describe("profileStore.restoreSession", () => {
     expect(useEngineStore.getState().engineError).toEqual({ type: "driver_missing" });
   });
 
-  it("maps an engine-start failure warning to an engine error", async () => {
+  it("maps an engine-start failure to an engine error", async () => {
     mockRestore(
       restoreResult({
         engineStarted: false,
+        engineStartError: { kind: "microphone_permission_denied_persistent" },
         warnings: ["Failed to start audio engine: microphone_permission_denied_persistent"],
       }),
     );
@@ -107,11 +109,29 @@ describe("profileStore.restoreSession", () => {
     });
   });
 
-  it("surfaces an unrecognised engine-start failure as a generic error", async () => {
-    const warning = "Failed to start audio engine: start input AudioUnit: -10851";
-    mockRestore(restoreResult({ engineStarted: false, warnings: [warning] }));
+  it("surfaces a generic engine-start failure with its message", async () => {
+    mockRestore(
+      restoreResult({
+        engineStarted: false,
+        engineStartError: { kind: "generic", message: "start input AudioUnit: -10851" },
+      }),
+    );
     await useProfileStore.getState().restoreSession();
-    expect(useEngineStore.getState().engineError).toEqual({ type: "generic", message: warning });
+    expect(useEngineStore.getState().engineError).toEqual({
+      type: "generic",
+      message: "start input AudioUnit: -10851",
+    });
+  });
+
+  it("does not read engine errors out of warning text", async () => {
+    mockRestore(
+      restoreResult({
+        engineStarted: false,
+        warnings: ["Saved profile 'driver_missing' not found, using defaults"],
+      }),
+    );
+    await useProfileStore.getState().restoreSession();
+    expect(useEngineStore.getState().engineError).toBeNull();
   });
 
   it("clears the selection when no input is saved", async () => {

@@ -1,35 +1,12 @@
 import { create } from "zustand";
 import { invoke } from "@tauri-apps/api/core";
 import { useDspStore, type DspState } from "./dspStore";
-import { useEngineStore, type EngineError } from "./engineStore";
-
-/**
- * Map a `restore_session` warning string like
- * `"Failed to start audio engine: microphone_permission_denied_persistent"`
- * to a frontend `EngineError`. Returns `null` if the warning doesn't match
- * a known failure mode — caller can fall through to its existing logging.
- *
- * Kept in-sync with `parseEngineError` in `engineStore.ts`. Same precedence
- * rules (persistent variant checked before reactive variant).
- */
-function parseEngineErrorFromWarning(warning: string): EngineError {
-  if (warning.includes("microphone_permission_denied_persistent")) {
-    return { type: "microphone_permission_denied_persistent" };
-  }
-  if (warning.includes("microphone_permission_denied")) {
-    return { type: "microphone_permission_denied" };
-  }
-  if (warning.includes("driver_missing")) {
-    return { type: "driver_missing" };
-  }
-  if (warning.includes("sample_rate_mismatch")) {
-    return { type: "sample_rate_mismatch", message: warning };
-  }
-  return null;
-}
-
-/** Prefix of the restore warning that carries an engine-start failure. */
-const ENGINE_START_FAILED = "Failed to start audio engine: ";
+import {
+  useEngineStore,
+  toEngineError,
+  type EngineError,
+  type EngineErrorPayload,
+} from "./engineStore";
 
 /**
  * The engine error a restore result should surface, given the error already
@@ -39,14 +16,8 @@ const ENGINE_START_FAILED = "Failed to start audio engine: ";
  * devices-changed auto-reconnect clears it once the mic appears.
  */
 function restoreEngineError(result: RestoreSessionResult, current: EngineError): EngineError {
-  const engineWarning = result.warnings.find((w) => w.startsWith(ENGINE_START_FAILED));
-  if (engineWarning) {
-    return (
-      parseEngineErrorFromWarning(engineWarning) ?? {
-        type: "generic",
-        message: engineWarning,
-      }
-    );
+  if (result.engineStartError) {
+    return toEngineError(result.engineStartError);
   }
   if (result.inputDeviceMissing && !current) {
     return { type: "device_disconnected" };
@@ -124,6 +95,8 @@ export interface RestoreSessionResult {
   warnings: string[];
   /** Whether the engine is running when restore returns. */
   engineStarted: boolean;
+  /** Why the attempted engine start failed (Rust `EngineError`), if it did. */
+  engineStartError: EngineErrorPayload | null;
   /** The saved input device is set but not currently connected. */
   inputDeviceMissing: boolean;
 }
