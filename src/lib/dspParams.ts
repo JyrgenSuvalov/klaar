@@ -89,7 +89,10 @@ export type EqBandParam = "frequency" | "gain" | "q";
 export interface ParamRange {
   min: number;
   max: number;
+  /** Engine cold-start value (`DspParams::new()`). */
   default: number;
+  /** Starter-profile value: where a knob goes on double-click. */
+  reset: number;
   /** Display unit; empty when the value has none. */
   unit: string;
 }
@@ -147,12 +150,12 @@ export const DEFAULT_DSP_STATE: DspState = {
 export interface KnobRangeProps {
   min: number;
   max: number;
-  /** Double-click reset value. */
+  /** Double-click reset value (the parameter's `reset`). */
   defaultValue: number;
   unit?: string;
 }
 
-function knobProps(r: ParamRange, defaultValue = r.default): KnobRangeProps {
+function knobProps(r: ParamRange, defaultValue = r.reset): KnobRangeProps {
   return { min: r.min, max: r.max, defaultValue, unit: r.unit || undefined };
 }
 
@@ -161,9 +164,13 @@ export function knobRange<E extends ScalarEffect>(effect: E, param: ScalarParam<
   return knobProps(paramRange(effect, param));
 }
 
-/** Range, reset value and unit for an EQ band knob; frequency resets to the band's home. */
+/**
+ * Range, reset value and unit for an EQ band knob. The starter profile's EQ
+ * is the default flat EQ, so a band resets to its default band (frequency:
+ * the band's home).
+ */
 export function eqKnobRange(param: EqBandParam, bandIndex: number): KnobRangeProps {
   const r = EQ_BAND_RANGES[param];
   const home = DEFAULT_EQ_BANDS[bandIndex] as EqBand | undefined;
-  return knobProps(r, home?.[param] ?? r.default);
+  return knobProps(r, home?.[param] ?? r.reset);
 }

@@ -327,30 +327,22 @@ pub(crate) fn migrate_profile(profile: &mut Profile) {
 // Starter profile
 // ────────────────────────────────────────────────────────────────────────────
 
-/// The "Default" profile created on first launch: a usable voice chain,
-/// unlike the transparent engine defaults it starts from. Every effect but
-/// the limiter starts bypassed, so nothing changes until the user opts in;
-/// the limiter stays active for safety.
-fn starter_params() -> AllDspParams {
-    let d = AllDspParams::default();
-    AllDspParams {
-        noise_gate: NoiseGateParams {
-            threshold: -40.0,
-            attack: 5.0,
-            release: 50.0,
-            bypassed: true,
-            ..d.noise_gate
-        },
-        eq: EqParams { bypassed: true, ..d.eq },
-        de_esser: DeEsserParams { bypassed: true, ..d.de_esser },
-        compressor: CompressorParams {
-            threshold: -18.0,
-            ratio: 3.0,
-            bypassed: true,
-            ..d.compressor
-        },
-        limiter: LimiterParams { ceiling: -1.0, release: 50.0, bypassed: false },
+/// The "Default" profile created on first launch: a usable voice chain (each
+/// parameter's `reset` value in `param_table`, the flat default EQ), unlike
+/// the transparent engine defaults. Every effect but the limiter starts
+/// bypassed, so nothing changes until the user opts in; the limiter stays
+/// active for safety.
+pub(crate) fn starter_params() -> AllDspParams {
+    let mut p = AllDspParams::default();
+    for d in &param_table::SCALAR_PARAMS {
+        *p.scalar_mut(d.param) = d.range.reset;
     }
+    p.noise_gate.bypassed = true;
+    p.eq.bypassed = true;
+    p.de_esser.bypassed = true;
+    p.compressor.bypassed = true;
+    p.limiter.bypassed = false;
+    p
 }
 
 // ────────────────────────────────────────────────────────────────────────────

@@ -76,19 +76,32 @@ describe("DEFAULT_DSP_STATE", () => {
   it("gives every default a value inside its range", () => {
     for (const effect of Object.keys(PARAM_RANGES) as ScalarEffect[]) {
       for (const r of Object.values(PARAM_RANGES[effect])) {
-        expect(r.default).toBeGreaterThanOrEqual(r.min);
-        expect(r.default).toBeLessThanOrEqual(r.max);
+        for (const v of [r.default, r.reset]) {
+          expect(v).toBeGreaterThanOrEqual(r.min);
+          expect(v).toBeLessThanOrEqual(r.max);
+        }
       }
     }
   });
 });
 
 describe("knob ranges", () => {
-  it("reset each knob to the engine default", () => {
+  it("reset each knob to the starter-profile value, not the transparent default", () => {
+    const resets = Object.fromEntries(
+      (Object.keys(PARAM_RANGES) as ScalarEffect[]).map((e) => [
+        e,
+        Object.fromEntries(Object.entries(PARAM_RANGES[e]).map(([k, r]) => [k, r.reset])),
+      ]),
+    );
+    expect(resets).toEqual({
+      noiseGate: { threshold: -40, attack: 5, release: 50, range: -60 },
+      deEsser: { frequency: 6000, threshold: -20, ratio: 4, attack: 1, release: 50 },
+      compressor: { threshold: -18, ratio: 3, attack: 10, release: 100, makeupGain: 0 },
+      limiter: { ceiling: -1, release: 50 },
+    });
     expect(knobRange("noiseGate", "range")).toEqual({ min: -80, max: 0, defaultValue: -60, unit: "dB" });
-    expect(knobRange("noiseGate", "threshold").defaultValue).toBe(-80);
-    expect(knobRange("compressor", "ratio")).toEqual({ min: 1, max: 20, defaultValue: 1, unit: ":1" });
-    expect(knobRange("limiter", "ceiling")).toEqual({ min: -20, max: 0, defaultValue: 0, unit: "dBFS" });
+    expect(knobRange("compressor", "ratio")).toEqual({ min: 1, max: 20, defaultValue: 3, unit: ":1" });
+    expect(knobRange("limiter", "ceiling")).toEqual({ min: -20, max: 0, defaultValue: -1, unit: "dBFS" });
   });
 
   it("reset an EQ band's frequency to that band's home", () => {

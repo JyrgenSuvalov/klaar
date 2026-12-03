@@ -15,7 +15,7 @@ beforeEach(() => {
 });
 
 describe("NoiseGatePanel", () => {
-  it("double-click resets a knob to the engine default from the parameter table", () => {
+  it("double-click resets a knob to the starter-profile value from the parameter table", () => {
     useDspStore.setState({ noiseGate: { ...DEFAULT_DSP_STATE.noiseGate, range: -20 } });
     const { getByLabelText } = render(<NoiseGatePanel />);
 
@@ -27,6 +27,10 @@ describe("NoiseGatePanel", () => {
       value: -60,
     });
     expect(useDspStore.getState().noiseGate.range).toBe(-60);
+
+    // The threshold resets to the usable -40 dB, not the transparent -80.
+    fireEvent.doubleClick(getByLabelText("Threshold"));
+    expect(useDspStore.getState().noiseGate.threshold).toBe(-40);
   });
 
   it("takes knob limits from the parameter table", () => {

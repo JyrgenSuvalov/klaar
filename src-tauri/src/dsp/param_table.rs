@@ -1,5 +1,5 @@
 //! The one definition of every user-facing DSP parameter: its IPC name,
-//! valid range, default and display unit.
+//! valid range, default, reset value and display unit.
 //!
 //! Everything else derives from this table: `set_param` validation,
 //! `set_eq_band` validation, the clamping applied to loaded profiles,
@@ -8,24 +8,30 @@
 //! `src/generated/dsp-params.json` — the frontend's defaults, knob ranges and
 //! double-click reset values.
 //!
-//! Defaults are the engine's cold-start state: every effect is transparent
+//! `default` is the engine's cold-start state: every effect is transparent
 //! except the de-esser, whose −20 dB threshold is audible on first use.
+//! `reset` is the starter profile's value (a usable voice chain), which a
+//! knob returns to on double-click; resetting to the transparent default
+//! would switch the effect off instead.
 
 use serde::Serialize;
 
-/// Range, default and display unit of one parameter.
+/// Range, default, reset value and display unit of one parameter.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct ParamRange {
     pub min: f32,
     pub max: f32,
+    /// Engine cold-start value.
     pub default: f32,
+    /// Starter-profile value; double-click reset target.
+    pub reset: f32,
     /// Display unit shown next to the value in the UI (may be empty).
     pub unit: &'static str,
 }
 
 impl ParamRange {
-    const fn new(min: f32, max: f32, default: f32, unit: &'static str) -> Self {
-        Self { min, max, default, unit }
+    const fn new(min: f32, max: f32, default: f32, reset: f32, unit: &'static str) -> Self {
+        Self { min, max, default, reset, unit }
     }
 
     /// Whether `v` is inside the range. NaN never is.
@@ -99,22 +105,23 @@ const fn def(param: Param, effect: &'static str, key: &'static str, range: Param
 
 /// The scalar parameter table, in [`Param`] discriminant order.
 pub const SCALAR_PARAMS: [ParamDef; 16] = [
-    def(Param::GateThreshold,    NOISE_GATE, "threshold",  ParamRange::new(-80.0,     0.0,  -80.0, "dB")),
-    def(Param::GateAttack,       NOISE_GATE, "attack",     ParamRange::new(  0.1,   100.0,   10.0, "ms")),
-    def(Param::GateRelease,      NOISE_GATE, "release",    ParamRange::new(  1.0,  1000.0,  100.0, "ms")),
-    def(Param::GateRange,        NOISE_GATE, "range",      ParamRange::new(-80.0,     0.0,  -60.0, "dB")),
-    def(Param::DeEsserFrequency, DE_ESSER,   "frequency",  ParamRange::new(2000.0, 12000.0, 6000.0, "Hz")),
-    def(Param::DeEsserThreshold, DE_ESSER,   "threshold",  ParamRange::new(-40.0,     0.0,  -20.0, "dB")),
-    def(Param::DeEsserRatio,     DE_ESSER,   "ratio",      ParamRange::new(  1.0,    10.0,    4.0, ":1")),
-    def(Param::DeEsserAttack,    DE_ESSER,   "attack",     ParamRange::new(  0.1,    10.0,    1.0, "ms")),
-    def(Param::DeEsserRelease,   DE_ESSER,   "release",    ParamRange::new( 10.0,   500.0,   50.0, "ms")),
-    def(Param::CompThreshold,    COMPRESSOR, "threshold",  ParamRange::new(-60.0,     0.0,    0.0, "dB")),
-    def(Param::CompRatio,        COMPRESSOR, "ratio",      ParamRange::new(  1.0,    20.0,    1.0, ":1")),
-    def(Param::CompAttack,       COMPRESSOR, "attack",     ParamRange::new(  0.1,   100.0,   10.0, "ms")),
-    def(Param::CompRelease,      COMPRESSOR, "release",    ParamRange::new(  1.0,  1000.0,  100.0, "ms")),
-    def(Param::CompMakeup,       COMPRESSOR, "makeupGain", ParamRange::new(  0.0,    30.0,    0.0, "dB")),
-    def(Param::LimiterCeiling,   LIMITER,    "ceiling",    ParamRange::new(-20.0,     0.0,    0.0, "dBFS")),
-    def(Param::LimiterRelease,   LIMITER,    "release",    ParamRange::new(  1.0,   500.0,  100.0, "ms")),
+    //                                                     min      max     default  reset
+    def(Param::GateThreshold,    NOISE_GATE, "threshold",  ParamRange::new(-80.0,     0.0,  -80.0,  -40.0, "dB")),
+    def(Param::GateAttack,       NOISE_GATE, "attack",     ParamRange::new(  0.1,   100.0,   10.0,    5.0, "ms")),
+    def(Param::GateRelease,      NOISE_GATE, "release",    ParamRange::new(  1.0,  1000.0,  100.0,   50.0, "ms")),
+    def(Param::GateRange,        NOISE_GATE, "range",      ParamRange::new(-80.0,     0.0,  -60.0,  -60.0, "dB")),
+    def(Param::DeEsserFrequency, DE_ESSER,   "frequency",  ParamRange::new(2000.0, 12000.0, 6000.0, 6000.0, "Hz")),
+    def(Param::DeEsserThreshold, DE_ESSER,   "threshold",  ParamRange::new(-40.0,     0.0,  -20.0,  -20.0, "dB")),
+    def(Param::DeEsserRatio,     DE_ESSER,   "ratio",      ParamRange::new(  1.0,    10.0,    4.0,    4.0, ":1")),
+    def(Param::DeEsserAttack,    DE_ESSER,   "attack",     ParamRange::new(  0.1,    10.0,    1.0,    1.0, "ms")),
+    def(Param::DeEsserRelease,   DE_ESSER,   "release",    ParamRange::new( 10.0,   500.0,   50.0,   50.0, "ms")),
+    def(Param::CompThreshold,    COMPRESSOR, "threshold",  ParamRange::new(-60.0,     0.0,    0.0,  -18.0, "dB")),
+    def(Param::CompRatio,        COMPRESSOR, "ratio",      ParamRange::new(  1.0,    20.0,    1.0,    3.0, ":1")),
+    def(Param::CompAttack,       COMPRESSOR, "attack",     ParamRange::new(  0.1,   100.0,   10.0,   10.0, "ms")),
+    def(Param::CompRelease,      COMPRESSOR, "release",    ParamRange::new(  1.0,  1000.0,  100.0,  100.0, "ms")),
+    def(Param::CompMakeup,       COMPRESSOR, "makeupGain", ParamRange::new(  0.0,    30.0,    0.0,    0.0, "dB")),
+    def(Param::LimiterCeiling,   LIMITER,    "ceiling",    ParamRange::new(-20.0,     0.0,    0.0,   -1.0, "dBFS")),
+    def(Param::LimiterRelease,   LIMITER,    "release",    ParamRange::new(  1.0,   500.0,  100.0,   50.0, "ms")),
 ];
 
 impl Param {
@@ -145,10 +152,11 @@ pub const EQ_BAND_COUNT: usize = 8;
 
 /// Per-band ranges. The defaults are those of a generic band (used for a band
 /// missing from a profile file); each band's own home frequency is in
-/// [`EQ_DEFAULT_FREQUENCIES`].
-pub const EQ_FREQUENCY: ParamRange = ParamRange::new(20.0, 20000.0, 1000.0, "Hz");
-pub const EQ_GAIN: ParamRange = ParamRange::new(-24.0, 24.0, 0.0, "dB");
-pub const EQ_Q: ParamRange = ParamRange::new(0.1, 18.0, 1.0, "");
+/// [`EQ_DEFAULT_FREQUENCIES`]. The starter profile's EQ is the default flat
+/// EQ, so a band knob resets to its default (frequency: the band's home).
+pub const EQ_FREQUENCY: ParamRange = ParamRange::new(20.0, 20000.0, 1000.0, 1000.0, "Hz");
+pub const EQ_GAIN: ParamRange = ParamRange::new(-24.0, 24.0, 0.0, 0.0, "dB");
+pub const EQ_Q: ParamRange = ParamRange::new(0.1, 18.0, 1.0, 1.0, "");
 
 /// Default centre frequency of each band. All bands default to an enabled
 /// bell at 0 dB gain, so the EQ starts flat.
@@ -241,6 +249,7 @@ mod tests {
         for r in SCALAR_PARAMS.iter().map(|d| &d.range).chain(eq.iter()) {
             assert!(r.min < r.max, "{r:?}");
             assert!(r.contains(r.default), "{r:?}");
+            assert!(r.contains(r.reset), "{r:?}");
         }
         for f in EQ_DEFAULT_FREQUENCIES {
             assert!(EQ_FREQUENCY.contains(f), "{f}");
