@@ -4,7 +4,7 @@ Klaar ("clear" in Estonian) is a real-time microphone processing app for macOS. 
 fixed chain — **noise gate → 8-band parametric EQ → de-esser → compressor
 → limiter** — and exposes the processed signal as a virtual microphone
 that any communication app (Zoom, Teams, Discord, FaceTime, Slack, Google
-Meet, …) can select as its input. It also adds a global mute keyboard schortcut, so you don't have to remember the various shortcuts different apps use.
+Meet, …) can select as its input. It also adds a global mute keyboard shortcut, so you don't have to remember the various shortcuts different apps use.
 
 It ships with its own CoreAudio HAL driver and runs from the menu bar.
 
@@ -42,9 +42,10 @@ steps and uninstall instructions.
 
 Requirements:
 
-- macOS 13+ on Apple Silicon or Intel
+- macOS 12 (Monterey) or later on Apple Silicon or Intel (the
+  `minimumSystemVersion` in `src-tauri/tauri.conf.json`)
 - Rust via [rustup](https://rustup.rs/) (the version is pinned in `rust-toolchain.toml` and installed automatically)
-- [pnpm](https://pnpm.io/) and Node 20+
+- [pnpm](https://pnpm.io/) and Node 24 (the version CI uses)
 - Xcode Command Line Tools
 
 ```bash
@@ -58,8 +59,10 @@ driver into `src-tauri/resources/`, the Tauri bundle, and a verification
 pass over the `.app` and the driver inside it (codesign, Mach-O slice type,
 architecture coverage) — use it for any artifact that leaves your machine.
 It works on a fresh clone. The output DMG lands in
-`src-tauri/target/release/bundle/dmg/` (`target/universal-apple-darwin/…`
-for the universal build). Adding `uninstall.command` to the DMG drives
+`src-tauri/target/release/bundle/dmg/Klaar_<version>_<arch>.dmg` (e.g.
+`_aarch64`), or in
+`src-tauri/target/universal-apple-darwin/release/bundle/dmg/Klaar_<version>_universal.dmg`
+for the universal build. Adding `uninstall.command` to the DMG drives
 Finder, so macOS may ask once to let your terminal control Finder.
 
 ## Develop
@@ -73,9 +76,11 @@ pnpm dev:app
 `src-tauri/resources/` (the app's cargo build fails until a driver is
 staged there), then launches `pnpm tauri dev`. Run it at least once on a
 fresh clone and again whenever the driver changes; after that, plain
-`pnpm tauri dev` is enough for frontend-only iteration. Once the app
-is running, use the `install_driver` IPC command to register the driver
-with `coreaudiod`.
+`pnpm tauri dev` is enough for frontend-only iteration. If no driver is
+installed, the app's onboarding offers to install the staged one (admin
+prompt, then a reboot before `coreaudiod` loads it). To iterate on the
+driver itself without rebooting, `driver/dev-install.sh` builds, installs
+and restarts `coreaudiod`.
 
 Full operational notes — driver pipeline, code signing, version-bump
 policy, listener architecture, DMG packaging — live in
@@ -84,12 +89,21 @@ policy, listener architecture, DMG packaging — live in
 ## Test
 
 ```bash
-cargo test          # Rust DSP, engine, IPC commands
-pnpm test           # Frontend (Vitest)
-cargo clippy        # Rust lints
-pnpm lint           # Frontend lints
-pnpm typecheck      # TypeScript type-check
+pnpm test                                    # Frontend (Vitest)
+pnpm lint                                    # Frontend lints
+pnpm typecheck                               # TypeScript type-check
+(cd src-tauri && cargo test)                 # Rust DSP, engine, IPC commands
+(cd driver && cargo test)                    # HAL driver
+(cd src-tauri && cargo clippy --all-targets -- -D warnings)
+(cd driver && cargo clippy --all-targets -- -D warnings)
 ```
+
+There is no Cargo workspace at the repo root: the app (`src-tauri/`) and
+the driver (`driver/`) are separate crates, so run cargo inside each. Run
+the driver crate's cargo from `driver/` (not with `--manifest-path`) so it
+picks up `driver/.cargo/config.toml`. The app crate only builds once a
+driver bundle is staged — run `pnpm dev:app` once, or
+`pnpm build-driver && pnpm stage-driver`.
 
 For long-running soak tests (memory stability, xruns, CPU profiling) see
 [`docs/performance-testing.md`](docs/performance-testing.md).

@@ -66,11 +66,13 @@ with `sudo rm -rf /Library/Audio/Plug-Ins/HAL/Klaar.driver`.
 
 ## Updates
 
-Klaar checks GitHub for new releases automatically — at app launch (after
-a short grace period) and again whenever your Mac wakes from sleep. A 24h
-freshness cache prevents repeat hits to the API, so the network call only
-runs when it's actually due. When a newer stable release is found, a
-dismissible banner appears in the main UI linking to the release page.
+Klaar checks GitHub for new releases automatically — shortly after
+launch, shortly after your Mac wakes from sleep, and every few hours while
+it runs. A 24h freshness cache keeps it to about one network call a day; a
+check that fails (say, Wi-Fi still connecting) is retried a few minutes
+later rather than the next day. When a newer stable release is found, a
+dismissible banner appears in the main UI linking to the release page, and
+the tray menu shows an "update available" item.
 
 You can also trigger a check on demand from the tray menu via
 **Check for Updates…**. Manual checks bypass the cache and surface their
@@ -81,3 +83,10 @@ stay dismissed per release tag, so a fresh tag will re-surface the banner.
 There's no auto-installer — to update, just download the new DMG from the
 [Releases page](https://github.com/JyrgenSuvalov/klaar/releases) and drag
 the new `Klaar.app` over the old one.
+
+If the new version ships a newer audio driver, Klaar offers to update the
+driver on launch. When the installed driver still works with the new app
+the update is optional — choose **Not Now** to keep the current driver
+until the next time you launch Klaar. When it doesn't, Klaar asks you to
+update before continuing. Either way the update takes an admin prompt and
+a restart, as on first install.
