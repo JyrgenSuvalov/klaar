@@ -14,8 +14,8 @@ For day-to-day development, `pnpm dev:app` chains the three steps:
 ```bash
 pnpm dev:app
 # expands to:
-#   bash scripts/build-driver.sh   # cargo build + assembles the .driver bundle
-#   bash scripts/stage-driver.sh   # ad-hoc signs + copies into resources/
+#   bash scripts/build-driver.sh   # cargo build, assembles + ad-hoc signs the .driver bundle
+#   bash scripts/stage-driver.sh   # copies it into src-tauri/resources/
 #   pnpm tauri dev
 ```
 
@@ -31,12 +31,18 @@ the build-pipeline note below for why cargo alone is insufficient.
 Run the steps individually if you want to iterate on just one — e.g.
 rebuild + reassemble the bundle (`pnpm build-driver`), re-stage without
 rebuilding (`pnpm stage-driver`), or skip the driver rebuild entirely
-when working on frontend code (`pnpm tauri dev`).
+when working on frontend code (`pnpm tauri dev`, once the driver has been
+staged at least once).
 
-`stage-driver.sh` ad-hoc signs the bundle as a mandatory step. macOS refuses
-to load unsigned HAL plug-ins on modern releases, so skipping signing means
-`install_driver` will silently fail to enumerate the device after
-`coreaudiod` relaunch.
+`stage-driver.sh` copies the bundle only into `src-tauri/resources/`. The
+app's build script (tauri-build) copies the files listed under
+`bundle.resources` into `<target-dir>/<profile>/resources/` on every cargo
+build, which is where `install_driver` finds the driver under
+`pnpm tauri dev`.
+
+`build-driver.sh` is the only place the driver is signed (ad-hoc). macOS
+refuses to load unsigned HAL plug-ins on modern releases; `stage-driver.sh`
+refuses to stage a bundle whose signature doesn't verify.
 
 ### Release build — Universal Binary
 
@@ -89,9 +95,9 @@ steady-state playback.
 
 **Important:** Do not modify the bundle after `codesign` runs. Any change to
 `Info.plist` or the Mach-O invalidates the ad-hoc signature and `coreaudiod`
-will refuse to load the driver. The Tauri resource-copy step (which stages
-the driver into `src-tauri/resources/`) is a plain `cp -R` that preserves
-the signature; re-signing after that copy is not required.
+will refuse to load the driver. The staging step (which copies the driver
+into `src-tauri/resources/`) is a plain `cp -R` that preserves the
+signature; re-signing after that copy is not required.
 
 ### Note on the driver build pipeline
 
@@ -110,7 +116,7 @@ right-click → Open (macOS ≤14) or System Settings → Privacy & Security →
 Open Anyway (macOS 15+).
 
 To use a Developer ID identity instead, replace `codesign -s -` in
-`scripts/build-driver.sh`, `scripts/stage-driver.sh`, and the relevant
+`scripts/build-driver.sh` and the relevant
 `tauri.conf.json` signing settings with your identity, and add an
 `xcrun notarytool submit … --wait` + `xcrun stapler staple` step after
 `pnpm tauri build`. Sign both the driver and the app — partial migrations
@@ -143,21 +149,6 @@ every build, so the plist edit propagates end-to-end (through
 Do not skip `scripts/build-driver.sh` — a plain `cargo build --release` only
 produces `libKlaar.dylib` and will not assemble the `.driver` bundle.
 
-## `.pkg` installer
-
-A secondary `.pkg` installer is available for non-app distribution paths
-(MDM, silent installs). Build:
-
-```bash
-scripts/build-driver.sh                     # assembles + codesigns bundle
-driver/pkg/build_pkg.sh
-# → driver/pkg/build/KlaarDriver.pkg
-```
-
-The pre/post-install scripts set ownership and restart `coreaudiod`. The
-package is unsigned; productsign can be layered on when a Developer ID is
-available.
-
 ## Shipping a release build
 
 Use `pnpm build:release` as the canonical command for producing shippable
@@ -166,12 +157,17 @@ artifacts. It chains:
 1. `scripts/build-driver.sh` — builds (and optionally cross-compiles +
    `lipo`s), ad-hoc signs, and verifies `Klaar.driver`. Set
    `KLAAR_DRIVER_UNIVERSAL=1` in the environment for a fat binary.
-2. `tauri build` — frontend build, Rust release build, DMG packaging.
-   `stage-driver.sh` runs as `beforeBundleCommand` and embeds the built
-   driver into the bundle. When `KLAAR_DRIVER_UNIVERSAL=1` is set,
-   this step passes `--target universal-apple-darwin` so the app binary
-   is a fat x86_64+arm64 Mach-O (matching the driver).
-3. `scripts/verify-bundle.sh` — runs on the produced `.app`.
+2. `scripts/stage-driver.sh` — copies the driver just built into
+   `src-tauri/resources/`. It has to run before the app's cargo build,
+   whose build script fails when `resources/Klaar.driver/**/*` matches
+   nothing.
+3. `tauri build` — frontend build, Rust release build, DMG packaging.
+   When `KLAAR_DRIVER_UNIVERSAL=1` is set, this step passes
+   `--target universal-apple-darwin` so the app binary is a fat
+   x86_64+arm64 Mach-O (matching the driver).
+4. `scripts/finalize-dmg.sh` — adds `uninstall.command` to the DMG.
+5. `scripts/verify-bundle.sh` — runs on the produced `.app`, and on the
+   driver embedded in it.
 
 The `verify-bundle.sh` step runs:
 
@@ -182,6 +178,10 @@ The `verify-bundle.sh` step runs:
   and arm64 when `KLAAR_DRIVER_UNIVERSAL=1`, otherwise host arch).
 - `codesign --verify --deep --strict` — asserts the bundle verifies cleanly.
   Catches the "unsigned `.app` / Gatekeeper damaged" failure mode.
+- For an `.app`: all of the above on the embedded
+  `Contents/Resources/resources/Klaar.driver`, plus a check that the driver
+  covers every architecture the app binary has (a universal app with a
+  host-only driver fails here).
 
 A failing check exits the build non-zero with a human-readable message
 identifying which check failed and how to fix it. `scripts/build-driver.sh`

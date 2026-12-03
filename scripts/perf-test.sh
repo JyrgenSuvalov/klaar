@@ -32,7 +32,6 @@
 # ==============================================================================
 
 SCRIPT_VERSION="1.0"
-SCRIPT_PATH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 
 # ── Defaults (override via env) ────────────────────────────────────────────────
 APP_NAME="${APP_NAME:-Klaar}"
@@ -119,8 +118,8 @@ cmd_check() {
   if system_profiler SPAudioDataType 2>/dev/null | grep -q "$DRIVER_DEVICE"; then
     _info "\"$DRIVER_DEVICE\" driver present"
   else
-    _warn "\"$DRIVER_DEVICE\" driver not found — install via the app (Settings → Install driver)"
-    _step "Or run: cargo run --manifest-path driver/Cargo.toml ... and stage-driver.sh"
+    _warn "\"$DRIVER_DEVICE\" driver not found — launch Klaar and accept its driver install prompt, then reboot"
+    _step "Or, for a dev build: ./driver/dev-install.sh"
   fi
 
   # Required test-signal loopback
@@ -208,8 +207,8 @@ do_heap_snapshot() {
   else
     local rc=$?
     _warn "  heap failed (exit $rc) — binary may be hardened"
-    _warn "  Tip: dev builds are always profileable; release builds need"
-    _warn "       the com.apple.security.get-task-allow entitlement."
+    _warn "  Tip: the bundled .app is hardened-runtime signed; run the"
+    _warn "       unbundled build instead: pnpm tauri dev --release"
     echo "heap failed: exit $rc" > "$outfile"
   fi
 }
@@ -220,15 +219,17 @@ do_leaks_snapshot() {
 
   _step "Leaks check    → leaks-${label}.txt"
 
-  leaks "$pid" > "$outfile" 2>&1
-  local rc=$?
+  # `leaks` exits 1 when it finds leaks; capture that instead of letting
+  # `set -e` abort the run.
+  local rc=0
+  leaks "$pid" > "$outfile" 2>&1 || rc=$?
 
   if [[ $rc -eq 0 ]]; then
     _info "  0 leaks"
   elif [[ $rc -eq 1 ]]; then
     # leaks exits 1 when leaks are actually found
     local count
-    count=$(grep -cE "^Leak" "$outfile" 2>/dev/null || echo "?")
+    count=$(grep -cE "^Leak" "$outfile" 2>/dev/null || true)
     _warn "  ${count} leak(s) found — see leaks-${label}.txt"
   else
     _warn "  leaks failed (exit $rc) — binary may be hardened (same issue as heap)"
@@ -264,7 +265,6 @@ cmd_snapshot() {
 # ══════════════════════════════════════════════════════════════════════════════
 #  Background snapshot scheduler
 #  Runs as a detached subshell started by `start`.
-#  Sources this script to reuse snapshot helpers.
 # ══════════════════════════════════════════════════════════════════════════════
 
 _run_scheduler() {
@@ -505,7 +505,8 @@ cmd_trace() {
     mkdir -p "$out_dir"
   fi
 
-  local trace_file="$out_dir/cpu-$(date +%H%M%S).trace"
+  local trace_file
+  trace_file="$out_dir/cpu-$(date +%H%M%S).trace"
 
   _section "CPU Trace  (${duration}s)"
   echo -e "  Attaching to $APP_NAME  (PID $pid)..."
@@ -533,7 +534,7 @@ cmd_trace() {
     echo ""
     _warn "xctrace exited $rc"
     _warn "Common causes:"
-    _warn "  • Hardened binary (release build) — try the dev build instead: pnpm tauri dev"
+    _warn "  • Hardened binary (bundled .app) — run the unbundled build instead: pnpm tauri dev --release"
     _warn "  • SIP blocking attachment — check System Preferences → Privacy & Security"
     _warn "  • Xcode tools out of date — try: xcode-select --install"
   fi
@@ -587,7 +588,7 @@ cmd_report() {
   if [[ -f "$log_file" ]]; then
     local lines xruns
     lines=$(wc -l < "$log_file" | tr -d ' ')
-    xruns=$(grep -ciE "overload|IOProc took too long|missed deadline" "$log_file" 2>/dev/null || echo 0)
+    xruns=$(grep -ciE "overload|IOProc took too long|missed deadline" "$log_file" 2>/dev/null || true)
 
     echo -e "  CoreAudio log entries:  $lines"
 
@@ -741,7 +742,7 @@ cmd_status() {
     # Simple ASCII progress bar (40 chars wide)
     local pct=$(( elapsed * 40 / duration_secs ))
     local bar
-    bar="$(printf '%*s' "$pct" | tr ' ' '█')$(printf '%*s' $(( 40 - pct )) | tr ' ' '░')"
+    bar="$(printf '%*s' "$pct" '' | tr ' ' '█')$(printf '%*s' $(( 40 - pct )) '' | tr ' ' '░')"
     echo -e "  ${W}Progress:${N}   [${bar}] $(( elapsed * 100 / duration_secs ))%%"
   else
     echo -e "  ${W}Status:${N}     ${Y}overtime — run 'perf-test.sh stop'${N}"
@@ -783,7 +784,7 @@ cmd_status() {
   local log_file="$run_dir/coreaudio.log"
   if [[ -f "$log_file" ]]; then
     log_lines=$(wc -l < "$log_file" | tr -d ' ')
-    xruns=$(grep -ciE "overload|IOProc took too long|missed deadline" "$log_file" 2>/dev/null || echo 0)
+    xruns=$(grep -ciE "overload|IOProc took too long|missed deadline" "$log_file" 2>/dev/null || true)
     echo -e "  ${W}CoreAudio log:${N}   $log_lines lines, ${xruns} xrun(s) so far"
   fi
 
@@ -818,7 +819,10 @@ ${W}COMMANDS${N}
   ${C}status${N}                 Show current test progress and process health
 
 ${W}TYPICAL WORKFLOW${N}
-  1. Start Klaar (pnpm tauri dev  or  open the .app)
+  1. Start Klaar: pnpm tauri dev --release
+     (optimised like a release, but not hardened, so heap/leaks/xctrace
+     can attach; plain \`pnpm tauri dev\` is an unoptimised debug build
+     whose xrun and CPU numbers don't represent a release)
   2. ${C}./scripts/perf-test.sh check${N}
   3. ${C}./scripts/perf-test.sh start${N}
   4. ${C}./scripts/perf-test.sh trace${N}   ← any time, grab a 30s CPU trace
@@ -860,22 +864,19 @@ EOF
 #  Entry point
 # ══════════════════════════════════════════════════════════════════════════════
 
-# When sourced by the scheduler subshell, skip main()
-if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
-  set -euo pipefail
+set -euo pipefail
 
-  cmd="${1:-help}"
-  shift || true
+cmd="${1:-help}"
+shift || true
 
-  case "$cmd" in
-    check)    cmd_check    "$@" ;;
-    start)    cmd_start    "$@" ;;
-    stop)     cmd_stop     "$@" ;;
-    trace)    cmd_trace    "$@" ;;
-    snapshot) cmd_snapshot "$@" ;;
-    report)   cmd_report   "$@" ;;
-    status)   cmd_status   "$@" ;;
-    help|--help|-h) cmd_help ;;
-    *) _error "Unknown command: $cmd"; echo ""; cmd_help; exit 1 ;;
-  esac
-fi
+case "$cmd" in
+  check)    cmd_check    "$@" ;;
+  start)    cmd_start    "$@" ;;
+  stop)     cmd_stop     "$@" ;;
+  trace)    cmd_trace    "$@" ;;
+  snapshot) cmd_snapshot "$@" ;;
+  report)   cmd_report   "$@" ;;
+  status)   cmd_status   "$@" ;;
+  help|--help|-h) cmd_help ;;
+  *) _error "Unknown command: $cmd"; echo ""; cmd_help; exit 1 ;;
+esac

@@ -7,7 +7,6 @@
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://localhost:1420",
     "beforeBuildCommand": "pnpm build",
-    "beforeBundleCommand": "pnpm stage-driver",
     "frontendDist": "../dist"
   },
   "app": {

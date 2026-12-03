@@ -5,8 +5,8 @@ set -euo pipefail
 # Builds the driver, assembles the .driver bundle, installs to the HAL
 # directory, and restarts coreaudiod.
 #
-# Usage: sudo ./dev-install.sh
-#   or:  ./dev-install.sh  (will prompt for sudo password)
+# Usage: ./dev-install.sh   (run as your own user; prompts for sudo only
+#                            for the install and restart steps)
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -14,7 +14,17 @@ DRIVER_NAME="Klaar"
 BUNDLE_NAME="${DRIVER_NAME}.driver"
 HAL_DIR="/Library/Audio/Plug-Ins/HAL"
 INSTALL_PATH="${HAL_DIR}/${BUNDLE_NAME}"
-BUNDLE_DIR="$SCRIPT_DIR/target/release/${BUNDLE_NAME}"
+
+# Running the whole script as root would run cargo as root and leave
+# root-owned files in the target dir that later unprivileged builds can't
+# overwrite.
+if [ "$(id -u)" -eq 0 ]; then
+    echo "ERROR: run ./dev-install.sh as your own user, not with sudo." >&2
+    echo "       It asks for sudo itself for the privileged steps." >&2
+    exit 1
+fi
+
+BUNDLE_DIR="$("$REPO_ROOT/scripts/cargo-target-dir.sh" "$SCRIPT_DIR")/release/${BUNDLE_NAME}"
 
 echo "=== Klaar Driver: Build && Install ==="
 echo ""
@@ -35,20 +45,12 @@ echo "  ✓ Bundle ready at $BUNDLE_DIR"
 
 # 3. Install to HAL directory (requires root)
 echo "[2/4] Installing to ${HAL_DIR}/..."
-if [ "$(id -u)" -ne 0 ]; then
-    echo "  (Requesting sudo for installation...)"
-    sudo mkdir -p "$HAL_DIR"
-    sudo rm -rf "$INSTALL_PATH"
-    sudo cp -R "$BUNDLE_DIR" "$INSTALL_PATH"
-    sudo chown -R root:wheel "$INSTALL_PATH"
-    sudo chmod -R 755 "$INSTALL_PATH"
-else
-    mkdir -p "$HAL_DIR"
-    rm -rf "$INSTALL_PATH"
-    cp -R "$BUNDLE_DIR" "$INSTALL_PATH"
-    chown -R root:wheel "$INSTALL_PATH"
-    chmod -R 755 "$INSTALL_PATH"
-fi
+echo "  (Requesting sudo for installation...)"
+sudo mkdir -p "$HAL_DIR"
+sudo rm -rf "$INSTALL_PATH"
+sudo cp -R "$BUNDLE_DIR" "$INSTALL_PATH"
+sudo chown -R root:wheel "$INSTALL_PATH"
+sudo chmod -R 755 "$INSTALL_PATH"
 echo "  ✓ Installed to $INSTALL_PATH"
 
 # 4. Restart coreaudiod
@@ -93,11 +95,7 @@ echo "  ✓ Installed to $INSTALL_PATH"
 # most "correct" approach but is blocked by SIP on modern macOS: "Operation
 # not permitted while System Integrity Protection is engaged".)
 echo "[3/4] Restarting coreaudiod gracefully (SIGTERM + launchd respawn)..."
-if [ "$(id -u)" -ne 0 ]; then
-    sudo killall coreaudiod 2>/dev/null || true
-else
-    killall coreaudiod 2>/dev/null || true
-fi
+sudo killall coreaudiod 2>/dev/null || true
 echo "  ✓ coreaudiod restarted"
 
 # 5. Verify

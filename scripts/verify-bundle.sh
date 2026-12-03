@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Verify a macOS bundle (`.driver` or `.app`) is shippable.
 #
-# Runs four checks against the bundle's main Mach-O binary:
+# Checks, against the bundle's main Mach-O binary unless noted:
 #   1. Mach-O slice type — drivers must be MH_BUNDLE on every slice (CoreAudio
 #      HAL requirement), apps must be executables.
 #   2. Architecture coverage — when KLAAR_DRIVER_UNIVERSAL=1 is set in the
@@ -10,7 +10,11 @@
 #   3. Codesign validity — `codesign --verify --deep --strict` must exit 0.
 #      Catches the "unsigned .app" failure mode where Gatekeeper rejects the
 #      bundle as "damaged".
-#   4. Codesign diagnostic — non-fatal `codesign -dv` dump so build logs record
+#   4. Hardened-runtime entitlements (apps only).
+#   5. Ad-hoc signer assertion.
+#   6. Embedded driver (apps only) — the Klaar.driver shipped inside the .app
+#      passes every driver check above and covers every arch the app does.
+#   7. Codesign diagnostic — non-fatal `codesign -dv` dump so build logs record
 #      what was signed with what identity.
 #
 # Exits 0 on success, non-zero with a human-readable message identifying the
@@ -228,7 +232,7 @@ fi
 # Check 5: Ad-hoc signer assertion (fatal).
 # ---------------------------------------------------------------------------
 # Project intent (src-tauri/tauri.conf.json -> bundle.macOS.signingIdentity:
-# "-" and driver/build.rs -> codesign -s -) is ad-hoc signing. `codesign -dv`
+# "-" and scripts/build-driver.sh -> codesign -s -) is ad-hoc signing. `codesign -dv`
 # emits "Signature=adhoc" for ad-hoc bundles and an "Authority=..." chain for
 # Developer-ID-signed bundles. Asserting Signature=adhoc here prevents an
 # accidental local override (e.g. an envvar leaking a real identity into the
@@ -249,7 +253,47 @@ fi
 echo "[verify-bundle] ✓ signer: Signature=adhoc"
 
 # ---------------------------------------------------------------------------
-# Check 6: Codesign diagnostic (non-fatal).
+# Check 6: Embedded driver (apps only, fatal).
+# ---------------------------------------------------------------------------
+# The driver the user actually installs is the copy inside the .app, not the
+# one in the driver crate's target dir. Run the driver checks on that copy,
+# then require it to cover every arch the app binary has: a universal app
+# carrying a host-only driver installs fine on one arch and leaves the other
+# with no virtual mic.
+if [[ "$BUNDLE_KIND" == "app" ]]; then
+  EMBEDDED_DRIVER="$BUNDLE/Contents/Resources/resources/Klaar.driver"
+  if [[ ! -d "$EMBEDDED_DRIVER" ]]; then
+    echo "FAIL: embedded driver not found at $EMBEDDED_DRIVER" >&2
+    echo "      Check that scripts/stage-driver.sh ran before the Tauri build" >&2
+    echo "      and that tauri.conf.json -> bundle.resources lists" >&2
+    echo "      resources/Klaar.driver/**/*." >&2
+    exit 1
+  fi
+  echo "[verify-bundle] checking embedded driver:"
+  bash "${BASH_SOURCE[0]}" "$EMBEDDED_DRIVER" | sed 's/^/  /'
+
+  APP_ARCHS="$(lipo -archs "$BINARY_PATH")"
+  DRIVER_ARCHS="$(lipo -archs "$EMBEDDED_DRIVER/Contents/MacOS/Klaar")"
+  MISSING_ARCHS=""
+  for arch in $APP_ARCHS; do
+    case " $DRIVER_ARCHS " in
+      *" $arch "*) ;;
+      *) MISSING_ARCHS+="$arch " ;;
+    esac
+  done
+  if [[ -n "$MISSING_ARCHS" ]]; then
+    echo "FAIL: embedded driver lacks app architecture(s): $MISSING_ARCHS" >&2
+    echo "      app:    $APP_ARCHS" >&2
+    echo "      driver: $DRIVER_ARCHS" >&2
+    echo "      Rebuild the driver with the same KLAAR_DRIVER_UNIVERSAL setting" >&2
+    echo "      as the app, then re-stage it." >&2
+    exit 1
+  fi
+  echo "[verify-bundle] ✓ embedded driver: covers app architectures ($APP_ARCHS)"
+fi
+
+# ---------------------------------------------------------------------------
+# Check 7: Codesign diagnostic (non-fatal).
 # ---------------------------------------------------------------------------
 # Record what was signed with what identity. Helps diagnose regressions where
 # the bundle verifies but was signed with the wrong identity, or where

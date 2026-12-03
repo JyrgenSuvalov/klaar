@@ -149,7 +149,7 @@ pub async fn install_driver<R: Runtime>(
     if !source.exists() {
         return Err(InstallError::CopyFailed(format!(
             "driver bundle not found at {}. Is the driver staged into src-tauri/resources/? \
-             Run `cd driver && cargo build --release && bash scripts/stage-driver.sh`.",
+             Run `pnpm build-driver && pnpm stage-driver`, then rebuild the app.",
             source.display()
         )));
     }
@@ -233,16 +233,24 @@ pub async fn install_driver<R: Runtime>(
 /// We surface a reboot-required prompt instead of restarting coreaudiod; see
 /// the install_driver doc-comment above for rationale.
 fn build_install_script(source: &str, dest: &str) -> String {
-    // Quote the source path so spaces in the app Resources path are handled.
-    // Destination is a trusted constant — no quoting needed.
+    // The source is wherever the user put Klaar.app, so it may contain
+    // spaces or quotes. Destination is a trusted constant — no quoting needed.
+    let source = shell_quote(source);
     format!(
         "mkdir -p /Library/Audio/Plug-Ins/HAL && \
          rm -rf {dest} && \
-         cp -R '{source}' {dest} && \
+         cp -R {source} {dest} && \
          xattr -dr com.apple.quarantine {dest} && \
          chown -R root:wheel {dest} && \
          chmod -R 755 {dest}"
     )
+}
+
+/// Quote `s` as a single POSIX shell word. Inside single quotes nothing is
+/// special except `'` itself, which is written as `'\''` (close the quote,
+/// an escaped quote, reopen).
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
 }
 
 /// User-facing prompt shown in the macOS authorization dialog when installing
@@ -252,7 +260,7 @@ fn build_install_script(source: &str, dest: &str) -> String {
 /// without shipping a signed `SMAppService` privileged helper.
 pub(crate) const INSTALL_PROMPT: &str = "Klaar wants to install the Klaar virtual audio driver.";
 
-/// Counterpart prompt for the dev/QA-only uninstall path.
+/// Counterpart prompt for the uninstall path.
 pub(crate) const UNINSTALL_PROMPT: &str = "Klaar wants to uninstall the Klaar virtual audio driver.";
 
 /// Build the full AppleScript snippet passed to `osascript -e`:
@@ -299,28 +307,82 @@ fn classify_install_error(exit_code: i32, stderr: &str) -> InstallError {
 // Uninstall (dev/QA only — not exposed in UI)
 // ────────────────────────────────────────────────────────────────────────────
 
-#[tauri::command]
-pub async fn uninstall_driver() -> Result<(), String> {
-    // `killall coreaudiod` (SIGTERM) — NOT `killall -9`. See the rationale
-    // on `build_install_script` above.
-    let script = format!(
-        "rm -rf {dest} && killall coreaudiod",
-        dest = KLAAR_DRIVER_PATH
-    );
+/// Shown once the bundle is gone. coreaudiod keeps the plug-in loaded until
+/// it next starts, and we never restart it (see `build_install_script`), so
+/// the device disappears only after a reboot.
+pub(crate) const UNINSTALL_REBOOT_MESSAGE: &str =
+    "The Klaar driver was removed. Restart your Mac to finish uninstalling it.";
 
-    let invocation = build_osascript_invocation(&script, UNINSTALL_PROMPT);
-    let output = tokio::task::spawn_blocking(move || {
-        Command::new("osascript").arg("-e").arg(invocation).output()
+/// Shown when there was no bundle to remove, so no admin prompt was shown
+/// and no reboot is needed.
+pub(crate) const UNINSTALL_NOT_INSTALLED_MESSAGE: &str = "The Klaar driver is already uninstalled.";
+
+/// Remove the driver bundle from the HAL directory. Succeeds with a
+/// reboot-required message when the bundle is gone afterwards.
+#[tauri::command]
+pub async fn uninstall_driver() -> Result<String, String> {
+    // osascript blocks while the admin prompt is shown.
+    tokio::task::spawn_blocking(|| {
+        uninstall_at(Path::new(KLAAR_DRIVER_PATH), || {
+            let script = build_uninstall_script(KLAAR_DRIVER_PATH);
+            let output = Command::new("osascript")
+                .arg("-e")
+                .arg(build_osascript_invocation(&script, UNINSTALL_PROMPT))
+                .output()
+                .map_err(|e| format!("osascript spawn failed: {e}"))?;
+            Ok((
+                output.status.success(),
+                String::from_utf8_lossy(&output.stderr).trim().to_string(),
+            ))
+        })
     })
     .await
-    .map_err(|e| format!("osascript task join failed: {e}"))?
-    .map_err(|e| format!("osascript spawn failed: {e}"))?;
+    .map_err(|e| format!("uninstall task join failed: {e}"))?
+}
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(format!("uninstall failed: {stderr}"));
+/// Uninstall the bundle at `bundle`, running the privileged removal through
+/// `run_privileged`, which returns `(exit ok, stderr)`. When there is no
+/// bundle we return before prompting: otherwise a cancelled prompt would
+/// look like a successful removal, since the bundle is absent afterwards.
+fn uninstall_at(
+    bundle: &Path,
+    run_privileged: impl FnOnce() -> Result<(bool, String), String>,
+) -> Result<String, String> {
+    if !bundle.exists() {
+        return Ok(UNINSTALL_NOT_INSTALLED_MESSAGE.to_string());
     }
-    Ok(())
+    let (osascript_ok, stderr) = run_privileged()?;
+    uninstall_outcome(osascript_ok, &stderr, bundle.exists())
+}
+
+/// Compose the privileged uninstall script. Like the install script it
+/// leaves `coreaudiod` alone: restarting it after a HAL plug-in change can
+/// leave it spinning until a reboot, which the user then needs anyway.
+fn build_uninstall_script(dest: &str) -> String {
+    format!("rm -rf {dest}")
+}
+
+/// Decide the uninstall result from what is on disk afterwards rather than
+/// from the exit status alone: once the bundle is gone the uninstall did its
+/// job, and while it is still there it did not, whatever osascript reported.
+fn uninstall_outcome(
+    osascript_ok: bool,
+    stderr: &str,
+    bundle_present: bool,
+) -> Result<String, String> {
+    if !bundle_present {
+        if !osascript_ok {
+            log::warn!("uninstall_driver: osascript failed but the bundle is gone: {stderr}");
+        }
+        return Ok(UNINSTALL_REBOOT_MESSAGE.to_string());
+    }
+    if osascript_ok {
+        Err(format!(
+            "uninstall failed: {KLAAR_DRIVER_PATH} is still present"
+        ))
+    } else {
+        Err(format!("uninstall failed: {stderr}"))
+    }
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -430,6 +492,103 @@ mod tests {
             !script.contains("killall"),
             "install script must not invoke killall (got: {script})"
         );
+    }
+
+    #[test]
+    fn build_install_script_quotes_source_with_single_quote() {
+        let script = build_install_script(
+            "/Users/me/Jürgen's Apps/Klaar.app/Contents/Resources/resources/Klaar.driver",
+            "/Library/Audio/Plug-Ins/HAL/Klaar.driver",
+        );
+        assert!(script.contains(
+            r"cp -R '/Users/me/Jürgen'\''s Apps/Klaar.app/Contents/Resources/resources/Klaar.driver' /Library"
+        ));
+    }
+
+    /// Runs the quoted word through a real `sh` so the test checks what the
+    /// shell parses, not just the string we built.
+    #[test]
+    fn shell_quote_round_trips_through_sh() {
+        for input in [
+            "/Applications/Klaar.app",
+            "/Volumes/My Disk/Klaar.app",
+            "/Users/me/Jürgen's Apps/Klaar.app",
+            "''",
+            r#"a"b\c$HOME`id`;*?"#,
+        ] {
+            let out = Command::new("/bin/sh")
+                .arg("-c")
+                .arg(format!("printf '%s' {}", shell_quote(input)))
+                .output()
+                .expect("sh runs");
+            assert!(out.status.success(), "sh failed for {input:?}");
+            assert_eq!(String::from_utf8(out.stdout).unwrap(), input);
+        }
+    }
+
+    // ── uninstall ───────────────────────────────────────────────────────────
+
+    #[test]
+    fn build_uninstall_script_removes_bundle_and_does_not_touch_coreaudiod() {
+        let script = build_uninstall_script("/Library/Audio/Plug-Ins/HAL/Klaar.driver");
+        assert_eq!(script, "rm -rf /Library/Audio/Plug-Ins/HAL/Klaar.driver");
+        assert!(!script.contains("coreaudiod"));
+        assert!(!script.contains("killall"));
+        assert!(!script.contains("launchctl"));
+    }
+
+    #[test]
+    fn uninstall_outcome_succeeds_with_reboot_message_when_bundle_is_gone() {
+        assert_eq!(
+            uninstall_outcome(true, "", false),
+            Ok(UNINSTALL_REBOOT_MESSAGE.to_string())
+        );
+        assert!(UNINSTALL_REBOOT_MESSAGE.contains("Restart your Mac"));
+    }
+
+    #[test]
+    fn uninstall_outcome_trusts_disk_over_a_failed_exit_status() {
+        assert_eq!(
+            uninstall_outcome(false, "some trailing error", false),
+            Ok(UNINSTALL_REBOOT_MESSAGE.to_string())
+        );
+    }
+
+    #[test]
+    fn uninstall_at_returns_early_without_prompting_when_not_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("Klaar.driver");
+        let result = uninstall_at(&bundle, || panic!("must not prompt for admin"));
+        assert_eq!(result, Ok(UNINSTALL_NOT_INSTALLED_MESSAGE.to_string()));
+    }
+
+    #[test]
+    fn uninstall_at_reports_reboot_once_the_bundle_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("Klaar.driver");
+        fs::create_dir(&bundle).unwrap();
+        let result = uninstall_at(&bundle, || {
+            fs::remove_dir(&bundle).unwrap();
+            Ok((true, String::new()))
+        });
+        assert_eq!(result, Ok(UNINSTALL_REBOOT_MESSAGE.to_string()));
+    }
+
+    #[test]
+    fn uninstall_at_fails_when_the_prompt_is_cancelled() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("Klaar.driver");
+        fs::create_dir(&bundle).unwrap();
+        let err = uninstall_at(&bundle, || Ok((false, "User cancelled.".to_string()))).unwrap_err();
+        assert!(err.contains("User cancelled."));
+    }
+
+    #[test]
+    fn uninstall_outcome_fails_while_bundle_is_present() {
+        let cancelled = uninstall_outcome(false, "User cancelled.", true).unwrap_err();
+        assert!(cancelled.contains("User cancelled."));
+        let silent = uninstall_outcome(true, "", true).unwrap_err();
+        assert!(silent.contains("still present"));
     }
 
     // ── build_osascript_invocation ──────────────────────────────────────────
