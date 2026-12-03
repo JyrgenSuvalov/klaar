@@ -640,6 +640,34 @@ mod tests {
         assert_eq!(p.get_all_params().eq, before);
     }
 
+    /// A hand-edited profile with an out-of-range band must not leave that
+    /// band uneditable: the UI resends the whole band on every change, built
+    /// from what load returned.
+    #[test]
+    fn band_loaded_out_of_range_stays_editable() {
+        use crate::profile_manager::{AllDspParams, EqBandData, FilterTypeSerde};
+        let p = DspParams::new();
+        let mut stored = AllDspParams::default();
+        stored.eq.bands[2] = EqBandData { frequency: 25_000.0, q: 0.0, ..EqBandData::default() };
+        stored.compressor.ratio = 50.0;
+
+        let loaded = p.apply_profile(&stored);
+        let band = &loaded.eq.bands[2];
+        assert_eq!((band.frequency, band.q), (20_000.0, 0.1));
+        assert_eq!(loaded.compressor.ratio, 20.0);
+
+        // The user then moves only the gain knob.
+        let update = EqBandUpdate {
+            enabled: band.enabled,
+            filter_type: FilterTypeSerde::Bell,
+            frequency: band.frequency.into(),
+            gain: 6.0,
+            q: band.q.into(),
+        };
+        route_eq_band(&p, 2, &update).unwrap();
+        assert_eq!(p.eq_bands[2].get_gain(), 6.0);
+    }
+
     #[test]
     fn eq_band_update_reads_frontend_filter_type_names() {
         use crate::profile_manager::FilterTypeSerde;
@@ -770,10 +798,9 @@ pub fn load_profile(
 ) -> Result<AllDspParams, String> {
     log::info!("Loading profile: {id}");
     let profile = profile_mgr.lock().map_err(|e| format!("Lock poisoned: {e}"))?.load(&id)?;
-    let params = profile.dsp_params();
-
-    // Apply all parameters to the engine atomics
-    handle.dsp_params.set_all_params(&params);
+    // Apply all parameters to the engine atomics; the UI gets the values
+    // as loaded (clamped), not as stored.
+    let params = handle.dsp_params.apply_profile(&profile.dsp_params());
 
     // Update active profile in settings
     settings_mgr.update(|s| {
@@ -967,9 +994,7 @@ pub async fn restore_session<R: Runtime>(
     if let Some(ref profile_id) = settings.active_profile_id {
         match profile_mgr.lock().map_err(|e| format!("Lock poisoned: {e}"))?.load(profile_id) {
             Ok(profile) => {
-                let params = profile.dsp_params();
-                handle.dsp_params.set_all_params(&params);
-                loaded_profile_params = Some(params);
+                loaded_profile_params = Some(handle.dsp_params.apply_profile(&profile.dsp_params()));
             }
             Err(_) => {
                 warnings.push(format!("Saved profile '{}' not found, using defaults", profile_id));

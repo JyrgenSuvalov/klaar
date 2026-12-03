@@ -393,6 +393,15 @@ impl DspParams {
         self.bypass_compressor.store(params.compressor.bypassed, Ordering::Relaxed);
         self.bypass_limiter.store(params.limiter.bypassed, Ordering::Relaxed);
     }
+
+    /// Load a profile's parameters and return what the engine now runs:
+    /// the profile with every value clamped into range. The UI must show
+    /// this, not the file's raw values, or a whole-band EQ update built from
+    /// an out-of-range stored field would be rejected.
+    pub fn apply_profile(&self, params: &AllDspParams) -> AllDspParams {
+        self.set_all_params(params);
+        self.get_all_params()
+    }
 }
 
 impl Default for DspParams {
