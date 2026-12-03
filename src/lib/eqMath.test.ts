@@ -9,16 +9,22 @@ import {
   logSpacedFreqs,
 } from "./eqMath";
 
-// Reference values generated from the Rust engine (src-tauri/src/dsp) with a
-// throwaway test in parametric_eq.rs, not committed:
+// Reference values from the Rust engine. The same table lives in
+// `EQ_REFERENCES` in src-tauri/src/dsp/parametric_eq.rs, whose tests
+// (`coefficients_match_eq_display_reference`,
+// `response_matches_eq_display_reference`) hold the engine to it, so a change
+// on either side fails a test:
 //   - `coeffs` is `Coeffs::compute(type, frequency, gain, q, sampleRate)`
-//     printed as [b0, b1, b2, a1, a2] (a0 normalised to 1). For the 48 dB/oct
-//     types this is the base HP/LP section at the band's Q.
+//     as [b0, b1, b2, a1, a2] (a0 normalised to 1). For the 48 dB/oct types
+//     this is the base HP/LP section at the band's Q.
 //   - `magnitudesDb` is the measured response of a `ParametricEq` with only
-//     band 0 enabled: a unit impulse (2^17 samples) is run through
-//     `process()` and its DFT magnitude taken at REF_FREQS, in f64. This
-//     covers the full engine path, including the 48 dB/oct stage cascade.
-// Regenerate both if the Rust coefficient maths changes.
+//     band 0 enabled: the DFT of its 2^17-sample impulse response at
+//     REF_FREQS. This covers the full engine path, including the 48 dB/oct
+//     stage cascade.
+// To regenerate after an intended change, run (from src-tauri/)
+//   cargo test --lib print_eq_reference_table -- --ignored --nocapture
+// and paste the output here and into `EQ_REFERENCES`.
+
 /** Bottom of EqCurveDisplay's dB axis; anything lower is drawn at the floor. */
 const DISPLAY_DB_MIN = -24;
 
