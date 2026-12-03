@@ -118,6 +118,17 @@ impl AudioRing {
         n
     }
 
+    /// Consumer: throw away up to `n` of the oldest samples. Returns how
+    /// many were discarded.
+    #[inline]
+    pub fn discard(&self, n: usize) -> usize {
+        let read = self.read.load(Ordering::Relaxed);
+        let write = self.write.load(Ordering::Acquire);
+        let n = n.min(write.wrapping_sub(read));
+        self.read.store(read.wrapping_add(n), Ordering::Release);
+        n
+    }
+
     /// The `n` cells starting at running position `pos`, as the contiguous
     /// run up to the end of storage plus the wrapped remainder. `n` must be
     /// non-zero and at most the capacity.
@@ -209,6 +220,20 @@ mod tests {
         let mut out = vec![0.0; 7];
         ring.pop(&mut out);
         assert_eq!(out, clip);
+    }
+
+    #[test]
+    fn discard_skips_the_oldest_samples() {
+        let ring = AudioRing::new(5);
+        ring.push(&seq(0..4));
+        assert_eq!(ring.discard(3), 3);
+        ring.push(&seq(10..14));
+        assert_eq!(ring.discard(10), 5, "stops at what is there");
+        assert!(ring.is_empty());
+        ring.push(&seq(20..22));
+        let mut out = vec![0.0; 2];
+        assert_eq!(ring.pop(&mut out), 2);
+        assert_eq!(out, seq(20..22), "cursors stay consistent across the wrap");
     }
 
     #[test]
