@@ -315,17 +315,18 @@ export function _resetSmoothingForTest(): void {
   _clipOutput.lastClearedAt = -Infinity;
 }
 
-/**
- * Advance smoothing and peak-hold state by `dtMs` of wall-clock time toward
- * the latest raw reading. Mutates the module-level `_smoothed` / `_peakValue`
- * / `_peakHold` state.
- */
+/** Whether `value` is on the silent side of what the meter can display. */
 function belowDisplayFloor(isLevelMeter: boolean, value: number): boolean {
   return isLevelMeter
     ? value <= LEVEL_DISPLAY_FLOOR_DB
     : Math.abs(value) <= GR_DISPLAY_FLOOR_DB;
 }
 
+/**
+ * Advance smoothing and peak-hold state by `dtMs` of wall-clock time toward
+ * the latest raw reading. Mutates the module-level `_smoothed` / `_peakValue`
+ * / `_peakHold` state.
+ */
 function advanceMeterBallistics(raw: MeterData, dtMs: number): void {
   const decay = Math.exp(-dtMs / DECAY_TAU_MS);
   for (const key of METER_KEYS) {
