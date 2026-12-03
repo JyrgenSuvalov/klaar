@@ -17,12 +17,10 @@ pub struct AudioEngineState {
 
     /// Set when the user has installed/updated the Klaar driver and not
     /// yet rebooted. While true, `try_start_engine` early-returns — see
-    /// `commands::start_gate`. Written by:
-    ///   - the `set_reboot_pending` IPC (frontend toggles it from
-    ///     `store/onboardingPersistedStore.ts` whenever it writes / clears
-    ///     the file-backed store), AND
-    ///   - the startup seed in `lib.rs::setup` (reads `onboarding-state.json`
-    ///     and compares the recorded boot timestamp to `kern.boottime`).
+    /// `commands::start_gate`. Decided only in `commands::system`, which
+    /// derives it from `onboarding-state.json` and `kern.boottime`: seeded at
+    /// startup, then updated by the `get_reboot_pending` and
+    /// `mark_reboot_pending` commands.
     ///
     /// Read by command-thread callers only — never touched by the audio
     /// callback.

@@ -29,10 +29,10 @@ use commands::driver::{
 };
 use commands::mute::{get_hotkey_warning, get_mute_state, toggle_mute};
 use commands::system::{
-    collect_coreaudio_diagnostics, get_app_version, get_boot_timestamp,
-    get_microphone_authorization_status, get_min_driver_version, open_privacy_microphone_settings,
-    read_onboarding_state, report_frontend_error, request_reboot,
-    seed_reboot_pending_from_disk, set_reboot_pending, write_onboarding_state,
+    collect_coreaudio_diagnostics, get_app_version, get_microphone_authorization_status,
+    get_min_driver_version, get_reboot_pending, mark_reboot_pending,
+    open_privacy_microphone_settings, read_onboarding_state, report_frontend_error,
+    request_reboot, seed_reboot_pending_from_disk, write_onboarding_state,
 };
 use update_check::{check_for_app_update, get_update_status};
 use commands::{
@@ -359,10 +359,8 @@ pub fn run() {
 
             // Seed the in-memory `reboot_pending` atomic from the
             // file-backed onboarding store so the engine gate fires on the
-            // very first `try_start_engine` call (before the frontend has
-            // a chance to round-trip through `set_reboot_pending`). The
-            // frontend remains the source of truth for clearing the file
-            // entry on detected reboots.
+            // very first `try_start_engine` call, before the frontend's
+            // first `get_reboot_pending`.
             {
                 let app_handle = app.handle().clone();
                 let engine_handle: tauri::State<'_, EngineHandle> = app_handle.state();
@@ -520,10 +518,10 @@ pub fn run() {
             get_app_version,
             // Reboot-required onboarding flow
             request_reboot,
-            get_boot_timestamp,
+            get_reboot_pending,
+            mark_reboot_pending,
             read_onboarding_state,
             write_onboarding_state,
-            set_reboot_pending,
             // TCC microphone recovery
             open_privacy_microphone_settings,
             get_microphone_authorization_status,

@@ -38,7 +38,6 @@ vi.mock("../RebootRequiredDialog", () => ({
 vi.mock("@/store/onboardingPersistedStore", () => ({
   setRebootPending: vi.fn().mockResolvedValue(undefined),
   getRebootPending: vi.fn().mockResolvedValue(false),
-  clearRebootPending: vi.fn().mockResolvedValue(undefined),
   getPendingPostInstallApps: vi.fn().mockResolvedValue(false),
   setPendingPostInstallApps: vi.fn().mockResolvedValue(undefined),
   clearPendingPostInstallApps: vi.fn().mockResolvedValue(undefined),

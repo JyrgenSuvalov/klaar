@@ -5,7 +5,7 @@
 //!
 //! None of these touch the real-time audio path.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
@@ -15,6 +15,7 @@ use tauri::{AppHandle, Manager, Runtime};
 use crate::commands::driver::last_osascript_exit;
 use crate::commands::EngineHandle;
 use crate::constants::MIN_DRIVER_VERSION;
+use crate::engine_state::AudioEngineState;
 
 // ────────────────────────────────────────────────────────────────────────────
 // request_reboot — the onboarding screens' reboot buttons
@@ -74,23 +75,15 @@ pub async fn request_reboot() -> Result<(), RebootError> {
 }
 
 // ────────────────────────────────────────────────────────────────────────────
-// get_boot_timestamp — sysctl kern.boottime, used by the reboot-detection
-// guard in the file-backed onboarding store.
+// kern.boottime — the reboot detector behind the reboot-pending rule
 // ────────────────────────────────────────────────────────────────────────────
 
-/// Return the seconds component of `kern.boottime`. This value changes only
-/// when the system reboots, so the frontend can detect "did we reboot since
-/// the user clicked Later?" by comparing the recorded timestamp to a fresh
-/// reading on every gate evaluation.
+/// The seconds component of `kern.boottime`. It changes only when the Mac
+/// reboots, so comparing it with the value recorded when reboot-pending was
+/// set tells whether the user has rebooted since.
 ///
-/// Returns `0` on failure (non-macOS targets, or sysctl error). Frontend
-/// treats `0` as "unable to read" and conservatively keeps the persisted
-/// reboot-pending state.
-#[tauri::command]
-pub fn get_boot_timestamp() -> i64 {
-    boot_timestamp_secs()
-}
-
+/// Returns `0` on failure (non-macOS targets, or sysctl error); see
+/// [`reboot_pending_status`] for how that is treated.
 #[cfg(target_os = "macos")]
 fn boot_timestamp_secs() -> i64 {
     use std::ffi::CString;
@@ -180,10 +173,10 @@ pub async fn collect_coreaudio_diagnostics() -> Result<String, String> {
 // read_onboarding_state / write_onboarding_state
 //
 // File-backed persistence for onboarding flags that must survive app
-// quit-and-relaunch but be cleared by an actual system reboot. Currently the
-// only key is `rebootPending`, populated by the post-install RebootRequired
-// dialog. The frontend pairs this store with `get_boot_timestamp` to detect
-// reboots — see `src/store/onboardingPersistedStore.ts`.
+// quit-and-relaunch. `rebootPending` is owned by this module (see
+// `get_reboot_pending` / `mark_reboot_pending` below); the frontend reads and
+// writes the other keys through these two commands, passing `rebootPending`
+// through untouched — see `src/store/onboardingPersistedStore.ts`.
 //
 // Mirrors the `read_update_cache` / `write_update_cache` shape so the
 // frontend can use the same IPC idiom (no `tauri-plugin-fs` dependency).
@@ -236,6 +229,26 @@ fn onboarding_state_path<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, Stri
         .map_err(|e| format!("resolve app data dir failed: {e}"))
 }
 
+fn read_state_file(path: &Path) -> Result<Option<OnboardingPersistedState>, String> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("read onboarding state: {e}"))?;
+    let state: OnboardingPersistedState =
+        serde_json::from_slice(&bytes).map_err(|e| format!("parse onboarding state: {e}"))?;
+    Ok(Some(state))
+}
+
+fn write_state_file(path: &Path, state: &OnboardingPersistedState) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("mkdir app data dir: {e}"))?;
+    }
+    let bytes =
+        serde_json::to_vec_pretty(state).map_err(|e| format!("serialize onboarding state: {e}"))?;
+    std::fs::write(path, bytes).map_err(|e| format!("write onboarding state: {e}"))?;
+    Ok(())
+}
+
 /// Read `onboarding-state.json`. Returns `Ok(None)` when the file does not
 /// exist (fresh install / never written) and `Err` for I/O or JSON errors so
 /// the frontend can surface a corrupt-state condition rather than silently
@@ -244,14 +257,7 @@ fn onboarding_state_path<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, Stri
 pub fn read_onboarding_state<R: Runtime>(
     app: AppHandle<R>,
 ) -> Result<Option<OnboardingPersistedState>, String> {
-    let path = onboarding_state_path(&app)?;
-    if !path.exists() {
-        return Ok(None);
-    }
-    let bytes = std::fs::read(&path).map_err(|e| format!("read onboarding state: {e}"))?;
-    let state: OnboardingPersistedState =
-        serde_json::from_slice(&bytes).map_err(|e| format!("parse onboarding state: {e}"))?;
-    Ok(Some(state))
+    read_state_file(&onboarding_state_path(&app)?)
 }
 
 /// Atomically replace `onboarding-state.json` with `state`. The parent app-
@@ -261,76 +267,157 @@ pub fn write_onboarding_state<R: Runtime>(
     app: AppHandle<R>,
     state: OnboardingPersistedState,
 ) -> Result<(), String> {
-    let path = onboarding_state_path(&app)?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("mkdir app data dir: {e}"))?;
-    }
-    let bytes =
-        serde_json::to_vec_pretty(&state).map_err(|e| format!("serialize onboarding state: {e}"))?;
-    std::fs::write(&path, bytes).map_err(|e| format!("write onboarding state: {e}"))?;
-    Ok(())
+    write_state_file(&onboarding_state_path(&app)?, &state)
 }
 
 // ────────────────────────────────────────────────────────────────────────────
-// set_reboot_pending — engine-start gate sync
+// Reboot pending — the one place that decides it
+//
+// The flag lives in two places: the `rebootPending` record in
+// `onboarding-state.json` (survives relaunch) and the engine's
+// `reboot_pending` atomic (gates `try_start_engine`, colours the tray). Both
+// are derived here from the record and `kern.boottime`, so the onboarding UI
+// and the engine can't disagree about whether a reboot is still pending.
 // ────────────────────────────────────────────────────────────────────────────
 
-/// Toggle the in-memory `reboot_pending` flag on `AudioEngineState`.
-///
-/// The frontend invokes this from `store/onboardingPersistedStore.ts` every
-/// time it writes / clears the file-backed store, so the next
-/// `try_start_engine` call gates correctly without re-reading the file.
-///
-/// Idempotent — repeated calls with the same value are no-ops. Stays in lock-
-/// step with the file-backed store: the file is the source of truth at startup
-/// (see `seed_reboot_pending_from_disk`), the atomic is the source of truth at
-/// runtime.
+/// What a stored `rebootPending` record means on the current boot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RebootPendingStatus {
+    /// No record.
+    NotPending,
+    /// Recorded on this boot, or the boot time can't be read.
+    Pending,
+    /// Recorded on an earlier boot: the Mac has rebooted since, so the
+    /// record is stale and should be removed.
+    Rebooted,
+}
+
+/// The reboot-pending rule. `current_boot` is [`boot_timestamp_secs`]; when
+/// it is `0` (unreadable) a record stays pending — keeping the engine off a
+/// driver that may not be loaded yet is safer than starting it.
+fn reboot_pending_status(record: Option<&RebootPending>, current_boot: i64) -> RebootPendingStatus {
+    match record {
+        None => RebootPendingStatus::NotPending,
+        Some(rp) if !rp.value => RebootPendingStatus::NotPending,
+        Some(_) if current_boot == 0 => RebootPendingStatus::Pending,
+        Some(rp) if rp.boot_timestamp == current_boot => RebootPendingStatus::Pending,
+        Some(_) => RebootPendingStatus::Rebooted,
+    }
+}
+
+/// Decide reboot-pending from the file at `path`, removing a stale record so
+/// the next read starts clean. A corrupt or unreadable file counts as "not
+/// pending" and is reset to `{}`, so it stops failing every evaluation.
+fn resolve_reboot_pending_file(path: &Path, current_boot: i64) -> bool {
+    let state = match read_state_file(path) {
+        Ok(Some(state)) => state,
+        Ok(None) => return false,
+        Err(e) => {
+            log::warn!("onboarding state unreadable, resetting it: {e}");
+            if let Err(e) = write_state_file(path, &OnboardingPersistedState::default()) {
+                log::warn!("failed to reset onboarding state: {e}");
+            }
+            return false;
+        }
+    };
+    match reboot_pending_status(state.reboot_pending.as_ref(), current_boot) {
+        RebootPendingStatus::Pending => true,
+        RebootPendingStatus::NotPending => false,
+        RebootPendingStatus::Rebooted => {
+            let cleared = OnboardingPersistedState {
+                reboot_pending: None,
+                ..state
+            };
+            if let Err(e) = write_state_file(path, &cleared) {
+                log::warn!("failed to clear stale rebootPending: {e}");
+            }
+            false
+        }
+    }
+}
+
+/// Record reboot-pending against `current_boot` in the file at `path`,
+/// keeping the file's other keys. A corrupt file is replaced.
+fn mark_reboot_pending_file(path: &Path, current_boot: i64) -> Result<(), String> {
+    let state = read_state_file(path)
+        .unwrap_or_else(|e| {
+            log::warn!("onboarding state unreadable, replacing it: {e}");
+            None
+        })
+        .unwrap_or_default();
+    write_state_file(
+        path,
+        &OnboardingPersistedState {
+            reboot_pending: Some(RebootPending {
+                value: true,
+                boot_timestamp: current_boot,
+            }),
+            ..state
+        },
+    )
+}
+
+/// Set the engine's flag; returns whether it changed.
+fn set_engine_reboot_pending(state: &AudioEngineState, pending: bool) -> bool {
+    if state.is_reboot_pending() == pending {
+        return false;
+    }
+    state.set_reboot_pending(pending);
+    log::debug!("reboot_pending = {pending}");
+    true
+}
+
+fn sync_engine_reboot_pending<R: Runtime>(app: &AppHandle<R>, handle: &EngineHandle, pending: bool) {
+    if set_engine_reboot_pending(&handle.state, pending) {
+        // Re-resolve the tray now so the yellow reboot-pending overlay (and
+        // its tooltip) follows without waiting for the next engine-state
+        // update.
+        crate::tray::refresh_tray_for_reboot_pending_change(app);
+    }
+}
+
+/// Whether the user still has to reboot after installing or updating the
+/// driver. Called by the onboarding gate on every evaluation; also brings
+/// the engine's `reboot_pending` atomic in line with the answer and removes
+/// the record once the Mac has rebooted.
 #[tauri::command]
-pub fn set_reboot_pending<R: Runtime>(
-    pending: bool,
+pub fn get_reboot_pending<R: Runtime>(
+    app: AppHandle<R>,
+    handle: tauri::State<'_, EngineHandle>,
+) -> bool {
+    let pending = match onboarding_state_path(&app) {
+        Ok(path) => resolve_reboot_pending_file(&path, boot_timestamp_secs()),
+        Err(e) => {
+            log::warn!("get_reboot_pending: {e}");
+            false
+        }
+    };
+    sync_engine_reboot_pending(&app, &handle, pending);
+    pending
+}
+
+/// Record that a reboot is pending on the current boot (after a driver
+/// install or update, and again when the user picks Later). The engine is
+/// blocked even if the file can't be written; the error is returned for
+/// logging.
+#[tauri::command]
+pub fn mark_reboot_pending<R: Runtime>(
     app: AppHandle<R>,
     handle: tauri::State<'_, EngineHandle>,
 ) -> Result<(), String> {
-    handle.state.set_reboot_pending(pending);
-    log::debug!("set_reboot_pending({pending})");
-    // Re-resolve the tray immediately so the yellow reboot-pending overlay
-    // (and its tooltip) appears / disappears without waiting for the next
-    // engine-state-driven update.
-    crate::tray::refresh_tray_for_reboot_pending_change(&app);
-    Ok(())
+    sync_engine_reboot_pending(&app, &handle, true);
+    mark_reboot_pending_file(&onboarding_state_path(&app)?, boot_timestamp_secs())
 }
 
-/// On app startup, read `onboarding-state.json` and seed the in-memory
-/// `reboot_pending` atomic so the engine gate fires before the frontend has
-/// a chance to round-trip through `set_reboot_pending`.
-///
-/// Resolution rules (mirror `getRebootPending` in
-/// `src/store/onboardingPersistedStore.ts`):
-///   - File missing / corrupt / no `rebootPending` key → seed `false`.
-///   - `rebootPending` present AND boot timestamp matches `kern.boottime`
-///     → seed `true`.
-///   - `rebootPending` present AND boot timestamp differs (real reboot
-///     happened) → seed `false`. The frontend's `getRebootPending()` will
-///     wipe the stale file entry on its first call; we don't touch the file
-///     here to keep the responsibilities single-owner.
-///   - `kern.boottime` unreadable (returns 0) → seed `true` conservatively,
-///     matching the documented frontend contract.
+/// Startup seed for the engine's `reboot_pending` atomic, so the engine gate
+/// holds before the frontend's first `get_reboot_pending`. Read-only: the
+/// stale-record cleanup is left to that first call.
 pub fn seed_reboot_pending_from_disk<R: Runtime>(app: &AppHandle<R>) -> bool {
-    let Ok(Some(state)) = read_onboarding_state(app.clone()) else {
+    let Ok(Some(state)) = onboarding_state_path(app).and_then(|path| read_state_file(&path)) else {
         return false;
     };
-    let Some(rp) = state.reboot_pending else {
-        return false;
-    };
-    if !rp.value {
-        return false;
-    }
-    let current_boot = boot_timestamp_secs();
-    if current_boot == 0 {
-        // sysctl unavailable — be conservative.
-        return true;
-    }
-    rp.boot_timestamp == current_boot
+    reboot_pending_status(state.reboot_pending.as_ref(), boot_timestamp_secs())
+        == RebootPendingStatus::Pending
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -680,7 +767,7 @@ mod tests {
     }
 
     // ────────────────────────────────────────────────────────────────────
-    // get_boot_timestamp — sysctl kern.boottime
+    // boot_timestamp_secs — sysctl kern.boottime
     // ────────────────────────────────────────────────────────────────────
 
     /// On macOS the boot timestamp must be a positive integer that does not
@@ -761,6 +848,152 @@ mod tests {
         // here so the IPC contract stays explicit.
         let parsed: Result<OnboardingPersistedState, _> = serde_json::from_str("{not json");
         assert!(parsed.is_err());
+    }
+
+    // ────────────────────────────────────────────────────────────────────
+    // Reboot pending — the rule and the file it reads and writes
+    // ────────────────────────────────────────────────────────────────────
+
+    fn record(boot_timestamp: i64) -> RebootPending {
+        RebootPending {
+            value: true,
+            boot_timestamp,
+        }
+    }
+
+    #[test]
+    fn reboot_pending_status_rule() {
+        use RebootPendingStatus::*;
+        assert_eq!(reboot_pending_status(None, 1_000), NotPending);
+        assert_eq!(reboot_pending_status(None, 0), NotPending);
+        assert_eq!(reboot_pending_status(Some(&record(1_000)), 1_000), Pending);
+        assert_eq!(reboot_pending_status(Some(&record(900)), 1_000), Rebooted);
+        // Recorded while the boot time was unreadable, read fine now: the
+        // timestamps differ, so it counts as a reboot.
+        assert_eq!(reboot_pending_status(Some(&record(0)), 1_000), Rebooted);
+        let unset = RebootPending {
+            value: false,
+            boot_timestamp: 1_000,
+        };
+        assert_eq!(reboot_pending_status(Some(&unset), 1_000), NotPending);
+    }
+
+    #[test]
+    fn reboot_pending_stays_pending_when_boot_time_is_unreadable() {
+        assert_eq!(
+            reboot_pending_status(Some(&record(900)), 0),
+            RebootPendingStatus::Pending
+        );
+        assert_eq!(
+            reboot_pending_status(Some(&record(0)), 0),
+            RebootPendingStatus::Pending
+        );
+    }
+
+    #[test]
+    fn engine_flag_follows_the_answer_both_ways() {
+        let state = AudioEngineState::new();
+        assert!(set_engine_reboot_pending(&state, true));
+        assert!(state.is_reboot_pending());
+        assert!(!set_engine_reboot_pending(&state, true));
+        assert!(set_engine_reboot_pending(&state, false));
+        assert!(!state.is_reboot_pending());
+        assert!(!set_engine_reboot_pending(&state, false));
+    }
+
+    fn state_file(contents: Option<&str>) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("onboarding-state.json");
+        if let Some(contents) = contents {
+            std::fs::write(&path, contents).unwrap();
+        }
+        (dir, path)
+    }
+
+    fn read_json(path: &Path) -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    }
+
+    /// The format earlier builds wrote (pretty-printed by the frontend's
+    /// `write_onboarding_state` round-trip) must keep loading the same.
+    const EXISTING_FILE: &str = r#"{
+  "rebootPending": {
+    "value": true,
+    "bootTimestamp": 1000
+  },
+  "pendingPostInstallApps": {
+    "value": true
+  }
+}"#;
+
+    #[test]
+    fn resolve_keeps_a_record_from_this_boot() {
+        let (_dir, path) = state_file(Some(EXISTING_FILE));
+        assert!(resolve_reboot_pending_file(&path, 1_000));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), EXISTING_FILE);
+    }
+
+    #[test]
+    fn resolve_keeps_a_record_when_boot_time_is_unreadable() {
+        let (_dir, path) = state_file(Some(EXISTING_FILE));
+        assert!(resolve_reboot_pending_file(&path, 0));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), EXISTING_FILE);
+    }
+
+    #[test]
+    fn resolve_clears_a_record_from_an_earlier_boot_and_keeps_other_keys() {
+        let (_dir, path) = state_file(Some(EXISTING_FILE));
+        assert!(!resolve_reboot_pending_file(&path, 2_000));
+        assert_eq!(
+            read_json(&path),
+            serde_json::json!({ "pendingPostInstallApps": { "value": true } })
+        );
+    }
+
+    #[test]
+    fn resolve_without_a_file_is_not_pending_and_writes_nothing() {
+        let (_dir, path) = state_file(None);
+        assert!(!resolve_reboot_pending_file(&path, 1_000));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn resolve_resets_a_corrupt_file() {
+        let (_dir, path) = state_file(Some("{not json"));
+        assert!(!resolve_reboot_pending_file(&path, 1_000));
+        assert_eq!(read_json(&path), serde_json::json!({}));
+    }
+
+    #[test]
+    fn mark_records_the_current_boot_and_keeps_other_keys() {
+        let (_dir, path) = state_file(Some(r#"{"pendingPostInstallApps":{"value":true}}"#));
+        mark_reboot_pending_file(&path, 1_234).unwrap();
+        assert_eq!(
+            read_json(&path),
+            serde_json::json!({
+                "rebootPending": { "value": true, "bootTimestamp": 1_234 },
+                "pendingPostInstallApps": { "value": true },
+            })
+        );
+        assert!(resolve_reboot_pending_file(&path, 1_234));
+    }
+
+    #[test]
+    fn mark_creates_the_file_and_its_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("eu.jyrkki.Klaar").join("onboarding-state.json");
+        mark_reboot_pending_file(&path, 1_000).unwrap();
+        assert_eq!(
+            read_json(&path),
+            serde_json::json!({ "rebootPending": { "value": true, "bootTimestamp": 1_000 } })
+        );
+    }
+
+    #[test]
+    fn mark_replaces_a_corrupt_file() {
+        let (_dir, path) = state_file(Some("{not json"));
+        mark_reboot_pending_file(&path, 1_000).unwrap();
+        assert!(resolve_reboot_pending_file(&path, 1_000));
     }
 
     /// Compile-time smoke test that `get_app_version` is a valid Tauri

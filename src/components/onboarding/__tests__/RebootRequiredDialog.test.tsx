@@ -20,7 +20,6 @@ vi.mock("@tauri-apps/api/core", () => ({
 vi.mock("@/store/onboardingPersistedStore", () => ({
   setRebootPending: vi.fn().mockResolvedValue(undefined),
   getRebootPending: vi.fn().mockResolvedValue(false),
-  clearRebootPending: vi.fn().mockResolvedValue(undefined),
 }));
 
 import { invoke } from "@tauri-apps/api/core";

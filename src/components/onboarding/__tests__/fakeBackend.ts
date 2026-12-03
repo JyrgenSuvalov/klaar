@@ -26,7 +26,7 @@ export interface FakeBackend {
   onboardingFile: OnboardingPersistedState | null | "corrupt";
   /** `kern.boottime`; 0 means the sysctl failed. */
   bootTimestamp: number;
-  /** The engine's `reboot_pending` flag, as last set by the frontend. */
+  /** The engine's `reboot_pending` flag, as left by the reboot-pending commands. */
   engineRebootPending: boolean;
   /** Payloads received by `report_frontend_error`. */
   reports: FrontendErrorPayload[];
@@ -75,6 +75,36 @@ export function installFakeBackend(initial: Partial<FakeBackend> = {}): FakeBack
     ...initial,
   };
 
+  // Model of the backend's reboot-pending commands (`commands/system.rs`,
+  // where the rule itself is unit-tested): a record from this boot, or any
+  // record when the boot time can't be read, is pending; a record from an
+  // earlier boot is removed; a corrupt file is reset. Both commands leave
+  // the engine flag matching the answer.
+  const getRebootPending = (): boolean => {
+    let pending = false;
+    if (fake.onboardingFile === "corrupt") {
+      fake.onboardingFile = {};
+    } else if (fake.onboardingFile?.rebootPending?.value) {
+      const recorded = fake.onboardingFile.rebootPending.bootTimestamp;
+      pending = fake.bootTimestamp === 0 || recorded === fake.bootTimestamp;
+      if (!pending) {
+        const { rebootPending: _stale, ...rest } = fake.onboardingFile;
+        fake.onboardingFile = rest;
+      }
+    }
+    fake.engineRebootPending = pending;
+    return pending;
+  };
+  const markRebootPending = () => {
+    const current =
+      fake.onboardingFile === "corrupt" || fake.onboardingFile === null ? {} : fake.onboardingFile;
+    fake.onboardingFile = {
+      ...current,
+      rebootPending: { value: true, bootTimestamp: fake.bootTimestamp },
+    };
+    fake.engineRebootPending = true;
+  };
+
   const respond = (cmd: string, args: Record<string, unknown>): unknown => {
     switch (cmd) {
       case "is_driver_installed":
@@ -97,16 +127,16 @@ export function installFakeBackend(initial: Partial<FakeBackend> = {}): FakeBack
         fake.reboots++;
         if (fake.rebootErrors.length > 0) throw fake.rebootErrors.shift();
         return null;
+      case "get_reboot_pending":
+        return getRebootPending();
+      case "mark_reboot_pending":
+        markRebootPending();
+        return null;
       case "read_onboarding_state":
         if (fake.onboardingFile === "corrupt") throw new Error("expected value at line 1");
         return structuredClone(fake.onboardingFile);
       case "write_onboarding_state":
         fake.onboardingFile = structuredClone(args.state as OnboardingPersistedState);
-        return null;
-      case "get_boot_timestamp":
-        return fake.bootTimestamp;
-      case "set_reboot_pending":
-        fake.engineRebootPending = args.pending as boolean;
         return null;
       case "report_frontend_error":
         fake.reports.push(args.payload as FrontendErrorPayload);

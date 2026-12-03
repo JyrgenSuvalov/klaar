@@ -9,17 +9,18 @@
  * the `read_update_cache` / `write_update_cache` shape — no `tauri-plugin-fs`
  * dependency).
  *
- * Currently stores a single key: `rebootPending`. The flag survives app
- * quit-and-relaunch but is auto-cleared by a real system reboot, detected by
- * comparing the recorded `kern.boottime` (via `get_boot_timestamp` IPC)
- * against a fresh reading on every gate evaluation.
+ * Two keys:
+ *   - `rebootPending` is owned by the backend: `get_reboot_pending` decides
+ *     it (and clears it after a real reboot), `mark_reboot_pending` sets it,
+ *     and both keep the engine's start gate in step. This module never reads
+ *     or computes it; read-modify-write of the other key passes it through.
+ *   - `pendingPostInstallApps` is read and written here.
  *
  * **Failure policy:** every operation fails closed in a way that does not
  * resurrect a stale reboot-pending state.
- *   - Corrupt JSON or read error → treat as "no reboot pending" AND clear
- *     the file so the next launch starts cleanly.
- *   - `get_boot_timestamp` returning `0` (sysctl unavailable) → conservatively
- *     keep the persisted state (per IPC contract documented in `system.rs`).
+ *   - Corrupt JSON or read error → treat as empty AND clear the file so the
+ *     next launch starts cleanly (the backend does the same for
+ *     `get_reboot_pending`).
  *   - Write failures → logged via `console.warn`; the store falls back to
  *     "best effort", matching `updateCheck.ts`.
  */
@@ -37,8 +38,8 @@ interface RebootPendingRecord {
    */
   value: true;
   /**
-   * `kern.boottime.tv_sec` at the moment the user clicked Later. Compared
-   * against a fresh reading to detect actual reboots.
+   * `kern.boottime.tv_sec` when reboot-pending was last set. Compared
+   * by the backend against a fresh reading to detect actual reboots.
    */
   bootTimestamp: number;
 }
@@ -107,86 +108,31 @@ async function writeState(state: OnboardingPersistedState): Promise<void> {
   }
 }
 
-/**
- * Keep the backend's in-memory `reboot_pending` atomic in sync with the
- * file-backed store. Failure is best-effort and logged — the file is still
- * the source of truth at startup (see `seed_reboot_pending_from_disk` in
- * `commands/system.rs`), so a missed sync recovers on next launch.
- */
-async function syncEngineRebootPending(pending: boolean): Promise<void> {
-  try {
-    await invoke("set_reboot_pending", { pending });
-  } catch (e) {
-    console.warn(
-      "[onboardingPersistedStore] set_reboot_pending sync failed:",
-      e,
-    );
-  }
-}
-
-async function readBootTimestamp(): Promise<number> {
-  try {
-    return await invoke<number>("get_boot_timestamp");
-  } catch (e) {
-    console.warn("[onboardingPersistedStore] get_boot_timestamp failed:", e);
-    return 0;
-  }
-}
-
 // ────────────────────────────────────────────────────────────────────────────
 // Public API
 // ────────────────────────────────────────────────────────────────────────────
 
 /**
- * Returns `true` only if the user has previously dismissed the
- * RebootRequiredDialog with **Later** AND the system has not rebooted since.
- *
- * Side-effect: when a real reboot is detected (recorded `bootTimestamp`
- * differs from the current OS value), the persisted state is cleared in the
- * same call so the next evaluation reads fresh.
- *
- * If `get_boot_timestamp` returns `0` (sysctl error / non-mac target), the
- * IPC contract says "treat as unable to read" — we conservatively preserve
- * the persisted flag rather than silently re-enable the audio engine.
+ * Whether a driver install or update is still waiting for a reboot. Decided
+ * by the backend, which also clears the flag once the Mac has rebooted and
+ * keeps the engine's start gate in step with the answer.
  */
 export async function getRebootPending(): Promise<boolean> {
-  const state = await readState();
-  const persisted = state.rebootPending;
-  if (!persisted) return false;
-
-  const currentBoot = await readBootTimestamp();
-  if (currentBoot === 0) {
-    // Conservative: cannot verify, assume still pending.
-    return true;
-  }
-  if (currentBoot === persisted.bootTimestamp) {
-    return true;
-  }
-
-  // Reboot detected — clear the stale flag (also syncs the engine atomic
-  // via clearRebootPending → syncEngineRebootPending(false)).
-  await clearRebootPending();
-  return false;
+  return invoke<boolean>("get_reboot_pending");
 }
 
 /**
- * Persist that the user has dismissed RebootRequiredDialog with **Later**.
- * Captures the current `kern.boottime` so a real reboot will auto-clear.
- *
- * Idempotent: calling repeatedly with the same boot timestamp is a no-op
- * from the user's perspective. If `get_boot_timestamp` returns `0`, we
- * still write `bootTimestamp: 0`; the next `getRebootPending()` will
- * conservatively keep the flag (since `currentBoot === 0`).
+ * Record that a reboot is pending (after a driver install or update, and
+ * again when the user picks Later). The backend stamps it with the current
+ * boot so a real reboot clears it, and blocks the engine. Idempotent; a
+ * failure is logged and otherwise ignored.
  */
 export async function setRebootPending(): Promise<void> {
-  const bootTimestamp = await readBootTimestamp();
-  const state = await readState();
-  await writeState({
-    ...state,
-    rebootPending: { value: true, bootTimestamp },
-  });
-  // Keep the engine gate in lock-step with the file.
-  await syncEngineRebootPending(true);
+  try {
+    await invoke("mark_reboot_pending");
+  } catch (e) {
+    console.warn("[onboardingPersistedStore] mark_reboot_pending failed:", e);
+  }
 }
 
 /**
@@ -195,7 +141,7 @@ export async function setRebootPending(): Promise<void> {
  * the whole reason this exists is to fire the screen *after* the post-install
  * reboot, since `rebootPending` itself blocks the gate from reaching main UI.
  *
- * Unlike `getRebootPending`, this flag has no boot-timestamp self-clear: it
+ * Unlike `rebootPending`, this flag has no boot-timestamp self-clear: it
  * is cleared exclusively by the user clicking Done.
  */
 export async function getPendingPostInstallApps(): Promise<boolean> {
@@ -226,25 +172,4 @@ export async function clearPendingPostInstallApps(): Promise<void> {
   const { pendingPostInstallApps: _omit, ...rest } = state;
   void _omit;
   await writeState(rest);
-}
-
-/**
- * Remove the `rebootPending` key. Used both by the gate when it detects an
- * actual reboot and by future flows that want to reset the state explicitly.
- */
-export async function clearRebootPending(): Promise<void> {
-  const state = await readState();
-  if (!state.rebootPending) {
-    // Nothing on disk — but still nudge the engine atomic to false in case a
-    // prior write succeeded against a now-stale in-memory value.
-    await syncEngineRebootPending(false);
-    return;
-  }
-  // Avoid `rebootPending: undefined` ending up in the JSON via spread —
-  // construct a fresh object excluding the key.
-  const { rebootPending: _omit, ...rest } = state;
-  void _omit;
-  await writeState(rest);
-  // Keep the engine gate in lock-step with the file.
-  await syncEngineRebootPending(false);
 }

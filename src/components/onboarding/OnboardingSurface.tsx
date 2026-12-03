@@ -87,10 +87,10 @@ export function OnboardingSurface({
   const handleFirstInstallSuccess = () => {
     clearPersistedScreen();
     // Sequential, NOT parallel: both helpers do read-modify-write on the same
-    // `onboarding-state.json`. Firing them as two concurrent `void`s races —
-    // each reads the file before the other writes, and the slower writer
-    // (rebootPending, which does extra IPCs for the boot timestamp + engine
-    // sync) clobbers the faster one (pendingPostInstallApps). After reboot
+    // `onboarding-state.json` (one in the backend, one here). Firing them as
+    // two concurrent `void`s races — each reads the file before the other
+    // writes, and the slower writer clobbers the faster one's key. If
+    // `pendingPostInstallApps` is the one lost, after reboot
     // the flag is missing, the user lands on main UI directly, and the
     // conferencing-apps screen is silently skipped. The whole IIFE is still
     // fire-and-forget — a write failure logs inside the store, the dialog

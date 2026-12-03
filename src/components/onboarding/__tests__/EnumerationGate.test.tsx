@@ -158,6 +158,16 @@ describe("reboot pending (onboarding-state.json)", () => {
     await expectScreen(SCREEN.reboot);
   });
 
+  it("is decided by the backend, which keeps the engine in step", async () => {
+    // A record the backend doesn't count as set: the frontend must not
+    // decide from the file itself. The engine flag follows the answer.
+    fake.onboardingFile = { rebootPending: { value: false, bootTimestamp: 1_000 } as never };
+    fake.engineRebootPending = true;
+    renderGate();
+    await expectScreen(MAIN);
+    expect(fake.engineRebootPending).toBe(false);
+  });
+
   it("clears itself after a real reboot", async () => {
     fake.onboardingFile = { rebootPending: { value: true, bootTimestamp: 900 } };
     fake.engineRebootPending = true;
