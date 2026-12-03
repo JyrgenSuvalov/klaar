@@ -114,7 +114,7 @@ export function DeviceSelector({ compact = false }: DeviceSelectorProps) {
               inputDevices.map((d) => (
                 <SelectItem key={d.id} value={d.id}>
                   {d.name}
-                  <span className="ml-2 text-xs text-[--color-text-secondary]">
+                  <span className="ml-2 text-xs text-[var(--color-text-secondary)]">
                     {formatSampleRate(d.sampleRate)}
                   </span>
                 </SelectItem>

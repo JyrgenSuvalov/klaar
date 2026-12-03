@@ -18,10 +18,10 @@ export function ProcessingToggle({ compact = false }: ProcessingToggleProps) {
       className={[
         "inline-block w-2 h-2 rounded-full transition-colors shrink-0",
         !isStreaming
-          ? "bg-[--color-meter-red]"
+          ? "bg-[var(--color-meter-red)]"
           : processingEnabled
-            ? "bg-[--color-meter-green]"
-            : "bg-[--color-meter-yellow]",
+            ? "bg-[var(--color-meter-green)]"
+            : "bg-[var(--color-meter-yellow)]",
       ].join(" ")}
       aria-hidden
     />
@@ -60,10 +60,10 @@ export function ProcessingToggle({ compact = false }: ProcessingToggleProps) {
   return (
     <div className="flex items-center justify-between">
       <div className="flex flex-col gap-0.5">
-        <Label htmlFor="processing-toggle" className="text-sm font-medium text-[--color-text-primary]">
+        <Label htmlFor="processing-toggle" className="text-sm font-medium text-[var(--color-text-primary)]">
           Processing
         </Label>
-        <span className="text-xs text-[--color-text-secondary]">
+        <span className="text-xs text-[var(--color-text-secondary)]">
           {processingEnabled ? "DSP chain active" : "Dry passthrough"}
         </span>
       </div>

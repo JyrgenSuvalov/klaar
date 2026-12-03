@@ -4,7 +4,7 @@
  * placeholder accent dot.
  *
  * Monochrome via `currentColor` so the parent can theme it with a
- * Tailwind text utility (header uses `text-[--color-accent]` to match
+ * Tailwind text utility (header uses `text-[var(--color-accent)]` to match
  * the rest of the accent chrome). `aria-hidden` because the adjacent
  * "Klaar" wordmark already provides the accessible name.
  *

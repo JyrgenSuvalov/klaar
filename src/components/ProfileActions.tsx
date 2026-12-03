@@ -50,7 +50,7 @@ export function ProfileActions() {
   }, [activeProfileId, deleteProfile]);
 
   const btnClass =
-    "px-2 py-0.5 text-[10px] rounded border border-[--color-border] cursor-pointer transition-all hover:bg-[--color-surface-elevated] text-[--color-text-secondary] hover:text-[--color-text-primary] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-accent)]";
+    "px-2 py-0.5 text-[10px] rounded border border-[var(--color-border)] cursor-pointer transition-all hover:bg-[var(--color-surface-elevated)] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-accent)]";
 
   return (
     <>
@@ -63,7 +63,7 @@ export function ProfileActions() {
         </button>
         {activeProfileId && (
           <button
-            className={`${btnClass} hover:border-[--color-meter-red] hover:text-[--color-meter-red]`}
+            className={`${btnClass} hover:border-[var(--color-meter-red)] hover:text-[var(--color-meter-red)]`}
             onClick={() => setShowDelete(true)}
             title="Delete profile"
           >
@@ -91,17 +91,17 @@ export function ProfileActions() {
             }}
             placeholder="Profile name"
             autoFocus
-            className="w-full h-8 px-2 text-sm rounded border bg-[--color-surface-elevated] border-[--color-border] text-[--color-text-primary] placeholder:text-[--color-text-secondary] focus:outline-none focus:ring-1 focus:ring-[--color-accent]"
+            className="w-full h-8 px-2 text-sm rounded border bg-[var(--color-surface-elevated)] border-[var(--color-border)] text-[var(--color-text-primary)] placeholder:text-[var(--color-text-secondary)] focus:outline-none focus:ring-1 focus:ring-[var(--color-accent)]"
           />
           <div className="flex justify-end gap-2 mt-3">
             <button
-              className="px-3 py-1 text-xs rounded border border-[--color-border] text-[--color-text-secondary] cursor-pointer hover:bg-[--color-surface-elevated] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-accent)]"
+              className="px-3 py-1 text-xs rounded border border-[var(--color-border)] text-[var(--color-text-secondary)] cursor-pointer hover:bg-[var(--color-surface-elevated)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-accent)]"
               onClick={() => setShowSaveAs(false)}
             >
               Cancel
             </button>
             <button
-              className="px-3 py-1 text-xs rounded bg-[--color-accent] text-white cursor-pointer hover:bg-[--color-accent-hover] disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-accent)]"
+              className="px-3 py-1 text-xs rounded bg-[var(--color-accent)] text-white cursor-pointer hover:bg-[var(--color-accent-hover)] disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-accent)]"
               onClick={handleSaveAsConfirm}
               disabled={!newName.trim()}
             >
@@ -136,13 +136,13 @@ export function ProfileActions() {
           </DialogDescription>
           <div className="flex justify-end gap-2">
             <button
-              className="px-3 py-1 text-xs rounded border border-[--color-border] text-[--color-text-secondary] cursor-pointer hover:bg-[--color-surface-elevated] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-accent)]"
+              className="px-3 py-1 text-xs rounded border border-[var(--color-border)] text-[var(--color-text-secondary)] cursor-pointer hover:bg-[var(--color-surface-elevated)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-accent)]"
               onClick={() => setShowDelete(false)}
             >
               Cancel
             </button>
             <button
-              className="px-3 py-1 text-xs rounded bg-[--color-meter-red] text-white cursor-pointer hover:opacity-80 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-accent)]"
+              className="px-3 py-1 text-xs rounded bg-[var(--color-meter-red)] text-white cursor-pointer hover:opacity-80 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-accent)]"
               onClick={handleDelete}
             >
               Delete
