@@ -30,8 +30,9 @@ if [[ ! -d "$SRC" ]]; then
   exit 1
 fi
 
-if ! codesign --verify --deep --strict "$SRC" 2>/dev/null; then
-  echo "ERROR: $SRC is not validly signed." >&2
+if ! CODESIGN_OUT="$(codesign --verify --deep --strict "$SRC" 2>&1)"; then
+  echo "ERROR: $SRC is not validly signed:" >&2
+  echo "$CODESIGN_OUT" | sed 's/^/         /' >&2
   echo "       Rebuild it with scripts/build-driver.sh, which signs it." >&2
   exit 1
 fi
