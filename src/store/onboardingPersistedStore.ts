@@ -26,41 +26,7 @@
  */
 
 import { invoke } from "@tauri-apps/api/core";
-
-// ────────────────────────────────────────────────────────────────────────────
-// On-disk schema (must stay in sync with Rust `OnboardingPersistedState`)
-// ────────────────────────────────────────────────────────────────────────────
-
-interface RebootPendingRecord {
-  /**
-   * Always `true` when the field is present. Reserved for forward-compat
-   * (e.g., a future `false`-with-reason state) without breaking older builds.
-   */
-  value: true;
-  /**
-   * `kern.boottime.tv_sec` when reboot-pending was last set. Compared
-   * by the backend against a fresh reading to detect actual reboots.
-   */
-  bootTimestamp: number;
-}
-
-interface OneShotFlagRecord {
-  value: true;
-}
-
-export interface OnboardingPersistedState {
-  rebootPending?: RebootPendingRecord;
-  /**
-   * Set on first-install success (alongside `rebootPending`); cleared by the
-   * user clicking Done on the conferencing-apps screen. Survives the post-
-   * install reboot — that's the whole point — so the gate can route the user
-   * through the screen exactly once after they come back from rebooting.
-   *
-   * Not set on the update path (`MIN_DRIVER_VERSION` gate); repeat users
-   * already configured their conferencing apps the first time around.
-   */
-  pendingPostInstallApps?: OneShotFlagRecord;
-}
+import type { OnboardingPersistedState } from "@/generated/ipc/OnboardingPersistedState";
 
 // ────────────────────────────────────────────────────────────────────────────
 // Internal helpers

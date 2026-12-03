@@ -15,13 +15,13 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 import { invoke } from "@tauri-apps/api/core";
+import type { OnboardingPersistedState } from "@/generated/ipc/OnboardingPersistedState";
 import {
   clearPendingPostInstallApps,
   getPendingPostInstallApps,
   getRebootPending,
   setPendingPostInstallApps,
   setRebootPending,
-  type OnboardingPersistedState,
 } from "./onboardingPersistedStore";
 
 const invokeMock = vi.mocked(invoke);
@@ -128,6 +128,22 @@ describe("pendingPostInstallApps", () => {
     await clearPendingPostInstallApps();
     expect(backend.file).toEqual({ rebootPending: RECORD });
     expect(await getPendingPostInstallApps()).toBe(false);
+  });
+
+  it("a stored false flag is not pending, and records pass through unchanged", async () => {
+    // Rust stores `value` as a bool; the backend treats a false
+    // `rebootPending` as not pending, and the store must keep it as is.
+    const notPending = { value: false, bootTimestamp: 1_700_000_000 };
+    const backend = mockBackend({
+      initialFile: { rebootPending: notPending, pendingPostInstallApps: { value: false } },
+    });
+    expect(await getPendingPostInstallApps()).toBe(false);
+
+    await setPendingPostInstallApps();
+    expect(backend.file).toEqual({ rebootPending: notPending, pendingPostInstallApps: { value: true } });
+
+    await clearPendingPostInstallApps();
+    expect(backend.file).toEqual({ rebootPending: notPending });
   });
 
   it("clear is a no-op when the flag is absent", async () => {

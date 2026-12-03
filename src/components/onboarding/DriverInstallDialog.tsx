@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ModalShell, ModalHeader, ModalBody, ModalFooter, ModalButton } from "./ModalShell";
-import { normalizeInstallError, type InstallError } from "./types";
+import type { InstallError } from "@/generated/ipc/InstallError";
+import { normalizeInstallError } from "./types";
 
 interface Props {
   onSuccess: () => void;

@@ -108,6 +108,27 @@ up when cargo runs from inside `driver/`. All post-build steps (lipo,
 codesign) live in `scripts/build-driver.sh`; `stage-driver.sh` handles the
 final copy.
 
+## Generated frontend files
+
+`src/generated/` holds files the frontend reads but Rust owns. Don't edit
+them by hand: change the Rust side and regenerate. `cargo test` fails in CI
+when they are stale.
+
+- `dsp-params.json` — parameter ranges, defaults and resets from
+  `src-tauri/src/dsp/param_table.rs`.
+- `ipc/*.ts` — TypeScript types for everything that crosses IPC (profiles,
+  settings, meters, engine and install errors, update status,
+  onboarding state, …), generated with
+  [ts-rs](https://github.com/Aleph-Alpha/ts-rs) from the Rust types that
+  derive `TS`. To add one, give it `#[cfg_attr(test, derive(ts_rs::TS))]`
+  and list it in `src-tauri/src/ipc_types.rs`.
+
+```bash
+cd src-tauri
+KLAAR_WRITE_DSP_PARAMS=1 cargo test dsp_params_json
+KLAAR_WRITE_IPC_TYPES=1 cargo test ipc_types
+```
+
 ## Code signing
 
 The build scripts use **ad-hoc signing** (`codesign -s -`) by default for

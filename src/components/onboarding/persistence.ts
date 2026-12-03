@@ -12,7 +12,8 @@
  * screens are recomputable from the gate's IPC checks and need not survive a
  * remount.
  */
-import type { OnboardingScreen, InstallError } from "./types";
+import type { InstallError } from "@/generated/ipc/InstallError";
+import type { OnboardingScreen } from "./types";
 
 export const STORAGE_KEY_ACTIVE_SCREEN = "klaar.onboarding.activeScreen";
 export const STORAGE_KEY_MOUNT_COUNT = "klaar.onboarding.mountCount";

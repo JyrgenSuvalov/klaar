@@ -2,7 +2,7 @@ import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { ModalShell, ModalHeader, ModalBody, ModalFooter, ModalButton } from "./ModalShell";
-import type { InstallError } from "./types";
+import type { InstallError } from "@/generated/ipc/InstallError";
 
 interface Props {
   error: InstallError;

@@ -16,6 +16,7 @@ use crate::engine_state::{AudioEngineState, MeterData};
 use crate::audio_engine::AudioEngine;
 use crate::tray::{set_tray_state, TrayState};
 use crate::dsp::DspParams;
+use crate::dsp::params::FilterType;
 use crate::dsp::spectrum::SpectrumReader;
 use crate::profile_manager::{ProfileManager, ProfileSummary, AllDspParams};
 use crate::recording_manager::RecordingManager;
@@ -276,8 +277,10 @@ pub fn get_meters(handle: State<'_, EngineHandle>) -> MeterData {
 
 /// Response for the `get_spectrum` IPC command.
 #[derive(Debug, Clone, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SpectrumData {
-    /// 256 smoothed dB values, each in [DB_FLOOR, 0.0] (currently [-80.0, 0.0]).
+    /// 256 smoothed dB values, each from the analyser floor (`DB_FLOOR`,
+    /// -80 dB) to 0 dB.
     pub bins: Vec<f32>,
 }
 
@@ -588,16 +591,14 @@ mod tests {
         assert!(route_param(&p, "deEsser", "reduction", 6.0).unwrap_err().contains("ratio"));
     }
 
-    fn band(filter_type: crate::profile_manager::FilterTypeSerde, frequency: f64, gain: f64, q: f64) -> EqBandUpdate {
+    fn band(filter_type: FilterType, frequency: f64, gain: f64, q: f64) -> EqBandUpdate {
         EqBandUpdate { enabled: true, filter_type, frequency, gain, q }
     }
 
     #[test]
     fn eq_band_update_writes_a_valid_band() {
-        use crate::dsp::params::FilterType;
-        use crate::profile_manager::FilterTypeSerde;
         let p = DspParams::new();
-        let update = EqBandUpdate { enabled: false, ..band(FilterTypeSerde::LowShelf, 120.0, -6.0, 0.7) };
+        let update = EqBandUpdate { enabled: false, ..band(FilterType::LowShelf, 120.0, -6.0, 0.7) };
         route_eq_band(&p, 7, &update).unwrap();
         let b = &p.eq_bands[7];
         assert!(!b.get_enabled());
@@ -609,20 +610,19 @@ mod tests {
 
     #[test]
     fn eq_band_update_rejects_invalid_input_without_writing() {
-        use crate::profile_manager::FilterTypeSerde;
         let p = DspParams::new();
         let before = p.get_all_params().eq;
         let invalid = [
-            band(FilterTypeSerde::Bell, 1000.0, 30.0, 1.0),
-            band(FilterTypeSerde::Bell, 10.0, 0.0, 1.0),
-            band(FilterTypeSerde::Bell, 1000.0, 0.0, 0.0),
-            band(FilterTypeSerde::Bell, f64::NAN, 0.0, 1.0),
-            band(FilterTypeSerde::Unknown, 1000.0, 0.0, 1.0),
+            band(FilterType::Bell, 1000.0, 30.0, 1.0),
+            band(FilterType::Bell, 10.0, 0.0, 1.0),
+            band(FilterType::Bell, 1000.0, 0.0, 0.0),
+            band(FilterType::Bell, f64::NAN, 0.0, 1.0),
+            band(FilterType::BandPass, 1000.0, 0.0, 1.0),
         ];
         for update in &invalid {
             assert!(route_eq_band(&p, 0, update).is_err(), "{update:?}");
         }
-        assert!(route_eq_band(&p, 8, &band(FilterTypeSerde::Bell, 1000.0, 0.0, 1.0)).is_err());
+        assert!(route_eq_band(&p, 8, &band(FilterType::Bell, 1000.0, 0.0, 1.0)).is_err());
         assert_eq!(p.get_all_params().eq, before);
     }
 
@@ -631,7 +631,7 @@ mod tests {
     /// from what load returned.
     #[test]
     fn band_loaded_out_of_range_stays_editable() {
-        use crate::profile_manager::{AllDspParams, EqBandData, FilterTypeSerde};
+        use crate::profile_manager::{AllDspParams, EqBandData};
         let p = DspParams::new();
         let mut stored = AllDspParams::default();
         stored.eq.bands[2] = EqBandData { frequency: 25_000.0, q: 0.0, ..EqBandData::default() };
@@ -645,7 +645,7 @@ mod tests {
         // The user then moves only the gain knob.
         let update = EqBandUpdate {
             enabled: band.enabled,
-            filter_type: FilterTypeSerde::Bell,
+            filter_type: FilterType::Bell,
             frequency: band.frequency.into(),
             gain: 6.0,
             q: band.q.into(),
@@ -654,12 +654,28 @@ mod tests {
         assert_eq!(p.eq_bands[2].get_gain(), 6.0);
     }
 
+    /// Every filter type the UI offers reaches the band through
+    /// `set_eq_band` and comes back under the same name.
     #[test]
-    fn eq_band_update_reads_frontend_filter_type_names() {
-        use crate::profile_manager::FilterTypeSerde;
-        let json = r#"{"enabled":true,"filterType":"highPass48","frequency":80,"gain":0,"q":0.7}"#;
-        let update: EqBandUpdate = serde_json::from_str(json).unwrap();
-        assert_eq!(update.filter_type, FilterTypeSerde::HighPass48);
+    fn every_ui_filter_type_round_trips_through_set_eq_band() {
+        let names = ["bell", "highPass", "lowPass", "highShelf", "lowShelf", "highPass48", "lowPass48"];
+        let p = DspParams::new();
+        for (i, name) in names.into_iter().enumerate() {
+            let json = format!(r#"{{"enabled":true,"filterType":"{name}","frequency":80,"gain":0,"q":0.7}}"#);
+            let update: EqBandUpdate = serde_json::from_str(&json).unwrap();
+            route_eq_band(&p, i, &update).unwrap();
+            let readback = serde_json::to_value(&p.get_all_params().eq.bands[i]).unwrap();
+            assert_eq!(readback["filterType"], name);
+        }
+    }
+
+    /// The de-esser's internal band-pass and unknown names never reach a band.
+    #[test]
+    fn set_eq_band_rejects_unknown_and_internal_filter_types() {
+        for name in ["bandPass", "unknown", "bandStop", "HighPass", ""] {
+            let json = format!(r#"{{"enabled":true,"filterType":"{name}","frequency":80,"gain":0,"q":0.7}}"#);
+            assert!(serde_json::from_str::<EqBandUpdate>(&json).is_err(), "{name}");
+        }
     }
 
     /// Verify that snake_case "makeup_gain" is rejected — callers must use camelCase.
@@ -701,12 +717,14 @@ pub fn set_bypass(
     Ok(())
 }
 
-/// EQ band data from the frontend.
+/// One EQ band as `set_eq_band` takes it. An unknown filter type fails the
+/// call before anything is written.
 #[derive(Debug, serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct EqBandUpdate {
     pub enabled: bool,
-    pub filter_type: crate::profile_manager::FilterTypeSerde,
+    pub filter_type: FilterType,
     pub frequency: f64,
     pub gain: f64,
     pub q: f64,
@@ -726,8 +744,8 @@ pub(crate) fn route_eq_band(p: &DspParams, band_index: usize, band: &EqBandUpdat
     };
     let filter_type = band
         .filter_type
-        .to_filter_type()
-        .ok_or_else(|| "Unknown filterType".to_string())?;
+        .selectable()
+        .ok_or_else(|| format!("Filter type {:?} is internal", band.filter_type))?;
     let frequency = EQ_FREQUENCY.validate("eq.frequency", band.frequency as f32)?;
     let gain = EQ_GAIN.validate("eq.gain", band.gain as f32)?;
     let q = EQ_Q.validate("eq.q", band.q as f32)?;
@@ -993,6 +1011,7 @@ pub async fn restore_session<R: Runtime>(
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RestoreSessionResult {
     pub settings: AppSettings,

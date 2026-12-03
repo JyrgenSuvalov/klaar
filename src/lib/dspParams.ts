@@ -6,72 +6,46 @@
  * keeps current. Edit the Rust table, never the JSON.
  */
 import table from "@/generated/dsp-params.json";
+import type { AllDspParams } from "@/generated/ipc/AllDspParams";
+import type { DeEsserParams } from "@/generated/ipc/DeEsserParams";
+import type { EqBandData } from "@/generated/ipc/EqBandData";
+import type { FilterType } from "@/generated/ipc/FilterType";
 
-// ── State types (camelCase IPC shape) ──────────────────────────────────────
+// ── State types ────────────────────────────────────────────────────────────
+//
+// The profile shape (`AllDspParams`) is generated from the Rust types in
+// `src/generated/ipc/`. The store keeps it, except that the de-esser's
+// times use their `set_param` names (`attack`/`release`), not the profile's
+// (`attackMs`/`releaseMs`).
 
-export const FILTER_TYPES = [
-  "bell",
-  "highPass",
-  "lowPass",
-  "highShelf",
-  "lowShelf",
-  "highPass48",
-  "lowPass48",
-] as const;
+/**
+ * Every filter type with its menu label, in menu order. A `Record`, so a
+ * type added in Rust doesn't compile until it has a label here.
+ */
+export const FILTER_TYPE_LABELS: Record<FilterType, string> = {
+  bell: "Bell",
+  highPass: "High Pass",
+  highPass48: "High Pass ×4",
+  lowPass: "Low Pass",
+  lowPass48: "Low Pass ×4",
+  highShelf: "High Shelf",
+  lowShelf: "Low Shelf",
+};
 
-export type FilterType = (typeof FILTER_TYPES)[number];
+/** Every filter type, in menu order. */
+export const FILTER_TYPES = Object.keys(FILTER_TYPE_LABELS) as readonly FilterType[];
 
-export interface EqBand {
-  enabled: boolean;
-  filterType: FilterType;
-  frequency: number;
-  gain: number;
-  q: number;
-}
+export type { FilterType };
 
-export interface NoiseGateParams {
-  threshold: number;
+export type EqBand = EqBandData;
+
+export interface DeEsserState extends Omit<DeEsserParams, "attackMs" | "releaseMs"> {
   attack: number;
   release: number;
-  range: number;
-  bypassed: boolean;
 }
 
-export interface EqParams {
-  bands: EqBand[];
-  bypassed: boolean;
-}
-
-export interface DeEsserParams {
-  frequency: number;
-  threshold: number;
-  ratio: number;
-  attack: number;
-  release: number;
-  bypassed: boolean;
-}
-
-export interface CompressorParams {
-  threshold: number;
-  ratio: number;
-  attack: number;
-  release: number;
-  makeupGain: number;
-  bypassed: boolean;
-}
-
-export interface LimiterParams {
-  ceiling: number;
-  release: number;
-  bypassed: boolean;
-}
-
-export interface DspState {
-  noiseGate: NoiseGateParams;
-  eq: EqParams;
-  deEsser: DeEsserParams;
-  compressor: CompressorParams;
-  limiter: LimiterParams;
+export interface DspState extends Omit<AllDspParams, "deEsser"> {
+  deEsser: DeEsserState;
 }
 
 export type EffectName = keyof DspState;

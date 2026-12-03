@@ -1,19 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-
-/**
- * Payload for the `report_frontend_error` Tauri command. Mirrors the Rust
- * `FrontendErrorPayload` shape in `src-tauri/src/commands/system.rs`.
- *
- * `component` and `message` are required. `stack` and `context` are optional.
- * The backend clamps each string field to 4 KiB; oversized values are not
- * rejected, just truncated with a `…[truncated]` suffix.
- */
-export interface FrontendErrorPayload {
-  component: string;
-  message: string;
-  stack?: string;
-  context?: Record<string, unknown>;
-}
+import type { FrontendErrorPayload } from "@/generated/ipc/FrontendErrorPayload";
 
 /**
  * Send a structured render-error report to the Rust log pipeline. Used by

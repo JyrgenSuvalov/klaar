@@ -8,8 +8,11 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 
 import { invoke } from "@tauri-apps/api/core";
-import { useProfileStore, type RestoreSessionResult } from "./profileStore";
+import type { AllDspParams } from "@/generated/ipc/AllDspParams";
+import type { RestoreSessionResult } from "@/generated/ipc/RestoreSessionResult";
+import { useProfileStore } from "./profileStore";
 import { useEngineStore } from "./engineStore";
+import { useDspStore, DEFAULT_DSP_STATE, type DspState } from "./dspStore";
 
 function restoreResult(overrides: Partial<RestoreSessionResult> = {}): RestoreSessionResult {
   return {
@@ -18,6 +21,7 @@ function restoreResult(overrides: Partial<RestoreSessionResult> = {}): RestoreSe
       activeProfileId: null,
       autoLaunch: false,
       processingEnabled: true,
+      launchAgentArgsVersion: 0,
     },
     loadedProfileParams: null,
     warnings: [],
@@ -142,5 +146,40 @@ describe("profileStore.restoreSession", () => {
     await useProfileStore.getState().restoreSession();
     expect(useEngineStore.getState().selectedInputUid).toBeNull();
     expect(useEngineStore.getState().isStreaming).toBe(false);
+  });
+});
+
+describe("profileStore.loadProfile", () => {
+  const loaded: AllDspParams = {
+    noiseGate: { threshold: -45, attack: 2, release: 150, range: -30, bypassed: false },
+    eq: {
+      bands: [
+        { enabled: true, filterType: "highPass48", frequency: 90, gain: 0, q: 0.707 },
+        { enabled: false, filterType: "lowShelf", frequency: 200, gain: -3, q: 1 },
+      ],
+      bypassed: true,
+    },
+    deEsser: { frequency: 7000, threshold: -25, ratio: 5, attackMs: 0.5, releaseMs: 80, bypassed: false },
+    compressor: { threshold: -20, ratio: 3, attack: 8, release: 120, makeupGain: 4, bypassed: true },
+    limiter: { ceiling: -1.5, release: 40, bypassed: false },
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    useDspStore.getState().bulkSetState(structuredClone(DEFAULT_DSP_STATE));
+  });
+
+  it("puts the loaded profile in the DSP store, with the de-esser times under their set_param names", async () => {
+    vi.mocked(invoke).mockImplementation((cmd: string) =>
+      Promise.resolve(cmd === "load_profile" ? loaded : undefined),
+    );
+    await useProfileStore.getState().loadProfile("p1");
+
+    const { noiseGate, eq, deEsser, compressor, limiter } = useDspStore.getState();
+    const expected: DspState = {
+      ...loaded,
+      deEsser: { frequency: 7000, threshold: -25, ratio: 5, attack: 0.5, release: 80, bypassed: false },
+    };
+    expect({ noiseGate, eq, deEsser, compressor, limiter }).toEqual(expected);
   });
 });

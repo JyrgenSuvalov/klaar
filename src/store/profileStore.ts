@@ -1,12 +1,10 @@
 import { create } from "zustand";
 import { invoke } from "@tauri-apps/api/core";
+import type { AllDspParams } from "@/generated/ipc/AllDspParams";
+import type { ProfileSummary } from "@/generated/ipc/ProfileSummary";
+import type { RestoreSessionResult } from "@/generated/ipc/RestoreSessionResult";
 import { useDspStore, type DspState } from "./dspStore";
-import {
-  useEngineStore,
-  toEngineError,
-  type EngineError,
-  type EngineErrorPayload,
-} from "./engineStore";
+import { useEngineStore, toEngineError, type EngineError } from "./engineStore";
 
 /**
  * The engine error a restore result should surface, given the error already
@@ -23,79 +21,6 @@ function restoreEngineError(result: RestoreSessionResult, current: EngineError):
     return { type: "device_disconnected" };
   }
   return current;
-}
-
-// ── Types (match Rust serialisation) ─────────────────────────────────────
-
-export interface ProfileSummary {
-  id: string;
-  name: string;
-  updatedAt: string;
-}
-
-/** Serialisable filter type variants — matches the Rust `FilterTypeSerde` enum. */
-export type FilterTypeSerde = "bell" | "highPass" | "lowPass" | "highShelf" | "lowShelf" | "highPass48" | "lowPass48" | "unknown";
-
-/** Matches Rust AllDspParams serialised as camelCase JSON */
-export interface AllDspParams {
-  noiseGate: {
-    threshold: number;
-    attack: number;
-    release: number;
-    range: number;
-    bypassed: boolean;
-  };
-  eq: {
-    bands: Array<{
-      enabled: boolean;
-      filterType: FilterTypeSerde;
-      frequency: number;
-      gain: number;
-      q: number;
-    }>;
-    bypassed: boolean;
-  };
-  deEsser: {
-    frequency: number;
-    threshold: number;
-    ratio: number;
-    attackMs: number;
-    releaseMs: number;
-    bypassed: boolean;
-  };
-  compressor: {
-    threshold: number;
-    ratio: number;
-    attack: number;
-    release: number;
-    makeupGain: number;
-    bypassed: boolean;
-  };
-  limiter: {
-    ceiling: number;
-    release: number;
-    bypassed: boolean;
-  };
-}
-
-export interface AppSettings {
-  inputDeviceId: string | null;
-  activeProfileId: string | null;
-  autoLaunch: boolean;
-  processingEnabled: boolean;
-}
-
-export interface RestoreSessionResult {
-  /** Settings as they stand after the restore. */
-  settings: AppSettings;
-  loadedProfileParams: AllDspParams | null;
-  warnings: string[];
-  /** Whether the engine is running when restore returns. */
-  engineStarted: boolean;
-  /** Why the attempted engine start failed (Rust `EngineError`), if it did. */
-  engineStartError: EngineErrorPayload | null;
-  /** The saved input device is set but not currently connected. */
-  inputDeviceMissing: boolean;
 }
 
 // ── Store shape ──────────────────────────────────────────────────────────
@@ -125,48 +50,10 @@ type ProfileStore = ProfileState & ProfileActions;
 
 // ── Helper: convert AllDspParams from Rust to DspState for the dspStore ──
 
-function allParamsToDspState(params: AllDspParams): DspState {
-  return {
-    noiseGate: {
-      threshold: params.noiseGate.threshold,
-      attack: params.noiseGate.attack,
-      release: params.noiseGate.release,
-      range: params.noiseGate.range,
-      bypassed: params.noiseGate.bypassed,
-    },
-    eq: {
-      bands: params.eq.bands.map((b) => ({
-        enabled: b.enabled,
-        // "unknown" is the serde catch-all for unrecognised filter types; map to bell.
-        filterType: b.filterType === "unknown" ? "bell" : b.filterType,
-        frequency: b.frequency,
-        gain: b.gain,
-        q: b.q,
-      })),
-      bypassed: params.eq.bypassed,
-    },
-    deEsser: {
-      frequency: params.deEsser.frequency,
-      threshold: params.deEsser.threshold,
-      ratio: params.deEsser.ratio,
-      attack: params.deEsser.attackMs,
-      release: params.deEsser.releaseMs,
-      bypassed: params.deEsser.bypassed,
-    },
-    compressor: {
-      threshold: params.compressor.threshold,
-      ratio: params.compressor.ratio,
-      attack: params.compressor.attack,
-      release: params.compressor.release,
-      makeupGain: params.compressor.makeupGain,
-      bypassed: params.compressor.bypassed,
-    },
-    limiter: {
-      ceiling: params.limiter.ceiling,
-      release: params.limiter.release,
-      bypassed: params.limiter.bypassed,
-    },
-  };
+/** The store names the de-esser times as `set_param` does; the rest is as loaded. */
+function allParamsToDspState({ deEsser, ...rest }: AllDspParams): DspState {
+  const { attackMs, releaseMs, ...deEsserRest } = deEsser;
+  return { ...rest, deEsser: { ...deEsserRest, attack: attackMs, release: releaseMs } };
 }
 
 // ── Store ────────────────────────────────────────────────────────────────

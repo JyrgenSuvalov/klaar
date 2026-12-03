@@ -14,7 +14,7 @@
  */
 
 import type { FilterType } from "@/store/dspStore";
-import type { AudioDevice } from "@/store/engineStore";
+import type { AudioDevice } from "@/generated/ipc/AudioDevice";
 
 // ── Butterworth constants ─────────────────────────────────────────────────
 

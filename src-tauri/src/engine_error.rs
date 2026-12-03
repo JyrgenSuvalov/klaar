@@ -7,7 +7,12 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Why the audio engine could not start, as the backend sends it. The
+/// frontend turns it into its banner state with `toEngineError`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+// The frontend's own `EngineError` is the banner state; keep the names apart.
+#[cfg_attr(test, ts(rename = "EngineErrorPayload"))]
 #[serde(tag = "kind", content = "message", rename_all = "snake_case")]
 pub enum EngineError {
     /// Input and output run at different nominal sample rates.

@@ -76,4 +76,10 @@ proptest = "1"
 tempfile = "3"
 # HTTP mocking for `update_check.rs` state-machine tests.
 mockito = "1"
+# TypeScript declarations for the IPC types, written to `src/generated/ipc/`
+# by the `ipc_types` test. Test-only: nothing ships with it.
+# `no-serde-warnings`: ts-rs notes every serde attribute it doesn't model on
+# each build; the only one here, `deserialize_with` on a profile's filter
+# type, doesn't change the wire shape.
+ts-rs = { version = "12", features = ["no-serde-warnings"] }
 

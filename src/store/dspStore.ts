@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { invoke } from "@tauri-apps/api/core";
 
+import type { EqBandUpdate } from "@/generated/ipc/EqBandUpdate";
 import {
   DEFAULT_DSP_STATE,
   DEFAULT_EQ_BANDS,
@@ -12,15 +13,11 @@ import {
 } from "@/lib/dspParams";
 
 export type {
-  CompressorParams,
-  DeEsserParams,
+  DeEsserState,
   DspState,
   EffectName,
   EqBand,
-  EqParams,
   FilterType,
-  LimiterParams,
-  NoiseGateParams,
   ScalarEffect,
   ScalarParam,
 } from "@/lib/dspParams";
@@ -97,16 +94,14 @@ export const useDspStore = create<DspStore>((set, get) => ({
     });
 
     try {
-      await invoke("set_eq_band", {
-        bandIndex: index,
-        band: {
-          enabled: updatedBand.enabled,
-          filterType: updatedBand.filterType,
-          frequency: updatedBand.frequency,
-          gain: updatedBand.gain,
-          q: updatedBand.q,
-        },
-      });
+      const band: EqBandUpdate = {
+        enabled: updatedBand.enabled,
+        filterType: updatedBand.filterType,
+        frequency: updatedBand.frequency,
+        gain: updatedBand.gain,
+        q: updatedBand.q,
+      };
+      await invoke("set_eq_band", { bandIndex: index, band });
     } catch (err) {
       console.error(`set_eq_band(${index}) failed:`, err);
       // Revert

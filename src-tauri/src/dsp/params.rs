@@ -6,24 +6,35 @@
 /// Ranges and defaults live in [`super::param_table`].
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 
+use serde::de::IntoDeserializer;
+use serde::{Deserialize, Deserializer, Serialize};
+
 use super::param_table::{self as table, Param, EQ_BAND_COUNT, SCALAR_PARAMS};
-use crate::profile_manager::{AllDspParams, EqBandData, FilterTypeSerde};
+use crate::profile_manager::{AllDspParams, EqBandData};
 
 // ────────────────────────────────────────────────────────────────────────────
 // Filter type enum
 // ────────────────────────────────────────────────────────────────────────────
 
-/// Biquad filter type variants.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// An EQ band's filter type, named in camelCase (`"highPass"`, `"lowShelf"`).
+/// A profile naming a type this build doesn't know loads that band as a
+/// bell; `set_eq_band` rejects an unknown name.
+// Profiles read it through `deserialize_or_bell`; IPC reads it strictly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
 #[repr(u8)]
 pub enum FilterType {
+    #[default]
     Bell = 0,
     HighPass = 1,
     LowPass = 2,
     HighShelf = 3,
     LowShelf = 4,
     /// RBJ BPF — passes a band around the centre, rejects low and high frequencies.
-    /// Used internally by the de-esser sidechain; not exposed to UI.
+    /// Used internally by the de-esser sidechain. Skipped by serde (and so by
+    /// the generated TypeScript type): no profile or IPC call can name it.
+    #[serde(skip)]
     BandPass = 5,
     /// 48 dB/oct high-pass (8th-order Butterworth — 4 cascaded biquad stages).
     HighPass48 = 6,
@@ -46,6 +57,21 @@ impl FilterType {
         }
     }
 
+    /// This type, if an EQ band may use it (`BandPass` is internal).
+    pub fn selectable(self) -> Option<Self> {
+        Some(self).filter(|&t| t != FilterType::BandPass)
+    }
+
+    /// Deserialize a profile's filter type. A name this build doesn't know
+    /// (hand-edited file, newer format) loads as `Bell` instead of failing
+    /// the whole profile.
+    pub fn deserialize_or_bell<'de, D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(d)?;
+        let known: Result<Self, serde::de::value::Error> =
+            FilterType::deserialize(name.as_str().into_deserializer());
+        Ok(known.unwrap_or(FilterType::Bell))
+    }
+
     /// Returns the number of cascaded biquad stages needed for this filter type.
     pub fn stage_count(self) -> usize {
         match self {
@@ -62,38 +88,6 @@ impl FilterType {
             FilterType::LowPass48 => FilterType::LowPass,
             _ => self,
         }
-    }
-}
-
-impl From<FilterType> for FilterTypeSerde {
-    fn from(ft: FilterType) -> Self {
-        match ft {
-            FilterType::Bell       => FilterTypeSerde::Bell,
-            FilterType::HighPass   => FilterTypeSerde::HighPass,
-            FilterType::LowPass    => FilterTypeSerde::LowPass,
-            FilterType::HighShelf  => FilterTypeSerde::HighShelf,
-            FilterType::LowShelf   => FilterTypeSerde::LowShelf,
-            FilterType::HighPass48 => FilterTypeSerde::HighPass48,
-            FilterType::LowPass48  => FilterTypeSerde::LowPass48,
-            // BandPass is internal (de-esser sidechain); never written to profiles.
-            FilterType::BandPass   => FilterTypeSerde::Bell,
-        }
-    }
-}
-
-impl FilterTypeSerde {
-    /// The engine filter type, or `None` for an unrecognised name.
-    pub fn to_filter_type(&self) -> Option<FilterType> {
-        Some(match self {
-            FilterTypeSerde::Bell       => FilterType::Bell,
-            FilterTypeSerde::HighPass   => FilterType::HighPass,
-            FilterTypeSerde::LowPass    => FilterType::LowPass,
-            FilterTypeSerde::HighShelf  => FilterType::HighShelf,
-            FilterTypeSerde::LowShelf   => FilterType::LowShelf,
-            FilterTypeSerde::HighPass48 => FilterType::HighPass48,
-            FilterTypeSerde::LowPass48  => FilterType::LowPass48,
-            FilterTypeSerde::Unknown    => return None,
-        })
     }
 }
 
@@ -118,8 +112,7 @@ impl EqBandParams {
             gain: AtomicU32::new(0),
             q: AtomicU32::new(0),
         };
-        p.store(band.enabled, band.filter_type.to_filter_type().unwrap_or(FilterType::Bell),
-                band.frequency, band.gain, band.q);
+        p.store(band.enabled, band.filter_type, band.frequency, band.gain, band.q);
         p
     }
 
@@ -347,7 +340,9 @@ impl DspParams {
             .iter()
             .map(|b| EqBandData {
                 enabled: b.get_enabled(),
-                filter_type: b.get_filter_type().into(),
+                // Bands never hold an internal type; if one did, a profile
+                // must still be able to store the band.
+                filter_type: b.get_filter_type().selectable().unwrap_or_default(),
                 frequency: b.get_frequency(),
                 gain: b.get_gain(),
                 q: b.get_q(),
@@ -375,8 +370,7 @@ impl DspParams {
         for (b, band) in self.eq_bands.iter().zip(&params.eq.bands) {
             b.store(
                 band.enabled,
-                // Unknown (hand-edited / forward-compat) → Bell
-                band.filter_type.to_filter_type().unwrap_or(FilterType::Bell),
+                band.filter_type.selectable().unwrap_or_default(),
                 table::EQ_FREQUENCY.clamp(band.frequency),
                 table::EQ_GAIN.clamp(band.gain),
                 table::EQ_Q.clamp(band.q),
@@ -445,12 +439,12 @@ mod tests {
     }
 
     #[test]
-    fn set_all_params_clamps_eq_bands_and_maps_unknown_to_bell() {
+    fn set_all_params_clamps_eq_bands_and_maps_internal_types_to_bell() {
         let p = DspParams::new();
         let mut params = AllDspParams::default();
         params.eq.bands[2] = EqBandData {
             enabled: true,
-            filter_type: FilterTypeSerde::Unknown,
+            filter_type: FilterType::BandPass,
             frequency: -5.0,
             gain: 99.0,
             q: 0.0,
@@ -543,14 +537,14 @@ mod tests {
             },
             eq: EqParams {
                 bands: vec![
-                    EqBandData { enabled: false, filter_type: FilterTypeSerde::HighPass, frequency: 100.0, gain: 0.0, q: 0.7 },
-                    EqBandData { enabled: true,  filter_type: FilterTypeSerde::Bell,     frequency: 250.0, gain: 3.0, q: 2.0 },
+                    EqBandData { enabled: false, filter_type: FilterType::HighPass, frequency: 100.0, gain: 0.0, q: 0.7 },
+                    EqBandData { enabled: true,  filter_type: FilterType::Bell,     frequency: 250.0, gain: 3.0, q: 2.0 },
                     EqBandData::default(),
                     EqBandData::default(),
                     EqBandData::default(),
                     EqBandData::default(),
                     EqBandData::default(),
-                    EqBandData { enabled: true,  filter_type: FilterTypeSerde::LowPass,  frequency: 18000.0, gain: 0.0, q: 0.7 },
+                    EqBandData { enabled: true,  filter_type: FilterType::LowPass,  frequency: 18000.0, gain: 0.0, q: 0.7 },
                 ],
                 bypassed: true,
             },
@@ -586,9 +580,9 @@ mod tests {
         assert_eq!(readback.limiter, params.limiter);
         assert_eq!(readback.eq.bypassed, params.eq.bypassed);
         assert_eq!(readback.eq.bands.len(), 8);
-        assert_eq!(readback.eq.bands[0].filter_type, FilterTypeSerde::HighPass);
+        assert_eq!(readback.eq.bands[0].filter_type, FilterType::HighPass);
         assert!(!readback.eq.bands[0].enabled);
         assert_eq!(readback.eq.bands[1].gain, 3.0);
-        assert_eq!(readback.eq.bands[7].filter_type, FilterTypeSerde::LowPass);
+        assert_eq!(readback.eq.bands[7].filter_type, FilterType::LowPass);
     }
 }

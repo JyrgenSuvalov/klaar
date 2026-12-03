@@ -12,8 +12,8 @@ import { vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
-import type { FrontendErrorPayload } from "@/lib/reportFrontendError";
-import type { OnboardingPersistedState } from "@/store/onboardingPersistedStore";
+import type { FrontendErrorPayload } from "@/generated/ipc/FrontendErrorPayload";
+import type { OnboardingPersistedState } from "@/generated/ipc/OnboardingPersistedState";
 
 export interface FakeBackend {
   driverInstalled: boolean;

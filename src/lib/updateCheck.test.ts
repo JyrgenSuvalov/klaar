@@ -8,12 +8,8 @@ vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(),
 }));
 
-import {
-  UPDATE_STATUS_EVENT,
-  subscribeUpdateStatus,
-  getUpdateStatus,
-  type UpdateStatus,
-} from "./updateCheck";
+import type { UpdateStatus } from "@/generated/ipc/UpdateStatus";
+import { UPDATE_STATUS_EVENT, subscribeUpdateStatus, getUpdateStatus } from "./updateCheck";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 

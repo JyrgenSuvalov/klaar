@@ -39,7 +39,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { ModalButton } from "@/components/onboarding/ModalShell";
-import type { ErrorKind } from "@/lib/updateCheck";
+import type { ErrorKind } from "@/generated/ipc/ErrorKind";
 import { useAboutStore } from "@/store/aboutStore";
 import {
   useUpdateResultDialogStore,

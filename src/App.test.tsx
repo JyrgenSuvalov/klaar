@@ -1,6 +1,6 @@
 import { vi } from "vitest";
 import { act, render } from "@testing-library/react";
-import type { RestoreSessionResult } from "@/store/profileStore";
+import type { RestoreSessionResult } from "@/generated/ipc/RestoreSessionResult";
 
 // ── Mocks ──────────────────────────────────────────────────────────────────
 //
@@ -25,6 +25,7 @@ vi.mock("@tauri-apps/api/core", () => ({
             activeProfileId: null,
             autoLaunch: false,
             processingEnabled: true,
+            launchAgentArgsVersion: 0,
           },
           loadedProfileParams: null,
           warnings: [],
