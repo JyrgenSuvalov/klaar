@@ -164,6 +164,36 @@ describe("onboarding/persistence", () => {
       warn.mockRestore();
     });
 
+    it("round-trips an install-failure that retries as an update", () => {
+      sessionStorage.setItem(
+        STORAGE_KEY_ACTIVE_SCREEN,
+        JSON.stringify({
+          kind: "install-failure",
+          error: { kind: "CopyFailed", message: "boom" },
+          retry: "update-required",
+        }),
+      );
+      expect(readPersistedScreen()).toEqual({
+        kind: "install-failure",
+        error: { kind: "CopyFailed", message: "boom" },
+        retry: "update-required",
+      });
+    });
+
+    it("rejects install-failure with an unknown retry target", () => {
+      sessionStorage.setItem(
+        STORAGE_KEY_ACTIVE_SCREEN,
+        JSON.stringify({
+          kind: "install-failure",
+          error: { kind: "CopyFailed", message: "boom" },
+          retry: "install-needed",
+        }),
+      );
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      expect(readPersistedScreen()).toBeNull();
+      warn.mockRestore();
+    });
+
     it("rejects install-failure with unknown error kind", () => {
       sessionStorage.setItem(
         STORAGE_KEY_ACTIVE_SCREEN,

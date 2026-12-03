@@ -135,11 +135,9 @@ pub struct DriverState {
     ///
     /// # Safety
     ///
-    /// Uses `UnsafeCell` because:
-    /// - IO operations (`read`/`write`) access via atomic positions (lock-free, safe)
-    /// - Resize only occurs during `PerformDeviceConfigurationChange`, which
-    ///   CoreAudio guarantees does not overlap with IO
-    /// - Initialization uses `Once` to ensure single init
+    /// Uses `UnsafeCell` only so `init_audio` can populate it once (guarded by
+    /// `init_once`); afterwards it is only ever accessed through `&RingBuffer`,
+    /// whose storage is atomic and safe to share between the IO threads.
     pub ring_buffer: UnsafeCell<Option<ring_buffer::RingBuffer>>,
 
     /// Ensures ring buffer and clock are initialized exactly once
@@ -154,10 +152,10 @@ pub struct DriverState {
 
 // SAFETY: DriverState is safe to share between threads because:
 // - All scalar fields use atomic types with appropriate ordering
-// - ring_buffer uses UnsafeCell but is only mutated during init (Once) and
-//   PerformDeviceConfigurationChange (CoreAudio guarantees exclusive access)
-// - clock uses UnsafeCell but follows the same init/config-change pattern
-// - The SPSC ring buffer internals use atomics for read/write positions
+// - ring_buffer and clock use UnsafeCell but are only written once, by
+//   init_audio under init_once, before CoreAudio can reach any IO entry
+//   point; after that they are only accessed through shared references
+// - RingBuffer and VirtualClock are themselves Sync (atomic internals)
 unsafe impl Sync for DriverState {}
 
 impl DriverState {
@@ -474,9 +472,8 @@ unsafe extern "C" fn driver_PerformDeviceConfigurationChange(
             let clock = DRIVER_STATE.get_clock();
             clock.reset(new_rate);
 
-            // Resize ring buffer for new sample rate
-            // Capacity doesn't depend on sample rate (it's based on max buffer size),
-            // but we reset it to clear any stale data
+            // The timeline restarts with the clock, so samples keyed by the
+            // old sample times are meaningless now.
             let rb = DRIVER_STATE.get_ring_buffer();
             rb.reset();
 
@@ -908,6 +905,8 @@ unsafe extern "C" fn driver_DoIOOperation(
         }
 
         // ReadInput on input stream (ID 3): app reading audio from device.
+        // Frames the writer has not covered (e.g. Klaar stopped writing while
+        // a call app keeps reading) come back as silence, not stale audio.
         (constants::INPUT_STREAM_OBJECT_ID, kAudioServerPlugInIOOperationReadInput) => {
             let sample_time = (*io_cycle_info).mInputTime.mSampleTime as u64;
             // SAFETY: io_main_buffer points to sample_count Float32 samples we must fill.

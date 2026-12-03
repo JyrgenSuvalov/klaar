@@ -532,6 +532,42 @@ fn device_owned_objects() {
     }
 }
 
+#[test]
+fn device_configuration_application_is_klaar_app() {
+    use core_foundation::base::TCFType;
+    use core_foundation::string::CFString;
+
+    let a = addr(kAudioDevicePropertyConfigurationApplication);
+    let mut out: CFStringRef = std::ptr::null();
+    let mut size: u32 = 0;
+    let status = unsafe {
+        device::get_property_data(
+            &a,
+            mem::size_of::<CFStringRef>() as u32,
+            &mut size,
+            &mut out as *mut _ as *mut c_void,
+        )
+    };
+    assert_eq!(status, kAudioHardwareNoError as OSStatus);
+    assert!(!out.is_null());
+    // SAFETY: the property hands out a +1 CFString (create rule).
+    let value = unsafe { CFString::wrap_under_create_rule(out as _) }.to_string();
+    assert_eq!(value, constants::APP_BUNDLE_ID);
+}
+
+#[test]
+fn app_bundle_id_matches_tauri_identifier() {
+    // Audio MIDI Setup opens whatever app this names, so it has to be the
+    // identifier the app is actually built with.
+    let conf = include_str!("../../src-tauri/tauri.conf.json");
+    let expected = format!("\"identifier\": \"{}\"", constants::APP_BUNDLE_ID);
+    assert!(
+        conf.contains(&expected),
+        "driver APP_BUNDLE_ID ({}) must match tauri.conf.json identifier",
+        constants::APP_BUNDLE_ID
+    );
+}
+
 // ===========================================================================
 // Stream (Object IDs 3 & 4) Tests
 // ===========================================================================
@@ -1041,9 +1077,10 @@ fn positional_wrap_at_capacity_boundary() {
 
 #[test]
 fn positional_overwrite_at_n_plus_capacity() {
-    // `write_at(T + capacity_frames, ...)` must land on the same slot as
-    // `write_at(T, ...)` — both sample times map to the same frame index
-    // under the wrap. A subsequent `read_at(T, ...)` returns the later data.
+    // `write_at(T + capacity_frames, ...)` lands on the same slot as
+    // `write_at(T, ...)`. The later data is readable at its own time; the
+    // earlier time has been lapped and must read as silence rather than
+    // returning the newer samples as if they belonged to T.
     let rb = RingBuffer::new(256);
     let data_a: Vec<f32> = (0..64 * CH).map(|i| i as f32).collect();
     let data_b: Vec<f32> = (0..64 * CH).map(|i| (i + 10_000) as f32).collect();
@@ -1052,9 +1089,12 @@ fn positional_overwrite_at_n_plus_capacity() {
     rb.write_at(256, &data_b); // 256 is exactly one wrap → same slot as 0
 
     let mut out = vec![0.0f32; 64 * CH];
-    rb.read_at(0, &mut out);
+    rb.read_at(256, &mut out);
+    assert_eq!(out, data_b, "Later write must be readable at its own time");
 
-    assert_eq!(out, data_b, "Later write must have overwritten the earlier one");
+    let mut out = vec![99.0f32; 64 * CH];
+    rb.read_at(0, &mut out);
+    assert!(out.iter().all(|&s| s == 0.0), "Lapped time must read as silence");
 }
 
 #[test]
@@ -1140,6 +1180,77 @@ fn positional_loopback_latency_contract() {
         rb.read_at(t, &mut out);
         assert_eq!(out, input, "Latency contract broken at cycle {cycle}");
     }
+}
+
+#[test]
+fn positional_read_past_last_write_is_silence() {
+    // Writer stops after one block; a reader that keeps going must get
+    // silence for every later frame, including after it wraps onto the slots
+    // holding the old block (which would otherwise replay it).
+    let rb = RingBuffer::new(256);
+    let data: Vec<f32> = (0..64 * CH).map(|i| i as f32 + 1.0).collect();
+    rb.write_at(0, &data);
+
+    let mut out = vec![99.0f32; 64 * CH];
+    for t in (64..1024).step_by(64) {
+        rb.read_at(t, &mut out);
+        assert!(out.iter().all(|&s| s == 0.0), "Read at {t} must be silence, not replay");
+    }
+}
+
+#[test]
+fn positional_read_straddling_last_write_returns_written_part_only() {
+    // A read that starts inside the last write and runs past its end gets the
+    // written frames followed by silence — never the stale tail.
+    let rb = RingBuffer::new(256);
+    let stale: Vec<f32> = vec![7.0f32; 256 * CH];
+    rb.write_at(0, &stale); // fills the whole storage
+    let fresh: Vec<f32> = (0..32 * CH).map(|i| i as f32 + 1.0).collect();
+    rb.write_at(256, &fresh); // contiguous: frames 256..288
+
+    let mut out = vec![99.0f32; 64 * CH];
+    rb.read_at(256, &mut out);
+    assert_eq!(&out[..32 * CH], &fresh[..]);
+    assert!(out[32 * CH..].iter().all(|&s| s == 0.0), "Frames past the last write must be silence");
+}
+
+#[test]
+fn positional_writer_gap_is_zero_filled() {
+    // Writer pauses and resumes later. Frames in the gap were never written in
+    // the current lap, so reads there must be silence even though their slots
+    // previously held audio.
+    let rb = RingBuffer::new(256);
+    let old: Vec<f32> = vec![5.0f32; 256 * CH];
+    rb.write_at(0, &old); // frames 0..256, fills every slot
+
+    let resumed: Vec<f32> = (0..32 * CH).map(|i| i as f32 + 1.0).collect();
+    rb.write_at(400, &resumed); // gap 256..400
+
+    let mut out = vec![99.0f32; 144 * CH];
+    rb.read_at(256, &mut out);
+    assert!(out.iter().all(|&s| s == 0.0), "Gap frames must be silence");
+
+    let mut out = vec![0.0f32; 32 * CH];
+    rb.read_at(400, &mut out);
+    assert_eq!(out, resumed, "Audio after the gap must come through");
+}
+
+#[test]
+fn positional_backwards_jump_clears_old_timeline() {
+    // If the timeline jumps backwards, nothing from the old timeline may be
+    // returned for the new one.
+    let rb = RingBuffer::new(256);
+    rb.write_at(10_000, &vec![3.0f32; 256 * CH]);
+    let fresh: Vec<f32> = (0..32 * CH).map(|i| i as f32 + 1.0).collect();
+    rb.write_at(100, &fresh);
+
+    let mut out = vec![99.0f32; 64 * CH];
+    rb.read_at(36, &mut out); // frames 36..100: inside the window, never written
+    assert!(out.iter().all(|&s| s == 0.0), "Old timeline must not leak");
+
+    let mut out = vec![0.0f32; 32 * CH];
+    rb.read_at(100, &mut out);
+    assert_eq!(out, fresh);
 }
 
 #[test]
@@ -1234,7 +1345,7 @@ fn positional_concurrent_writer_reader() {
 // `DRIVER_STATE` is a single static initialised once per test process. Every
 // test in this section MUST call `setup()` at entry to zero-fill the ring
 // buffer via `crate::test_reset_ring_buffer()`. As defence in depth each
-// test also uses a disjoint `sample_time` base (T = 1e6, 2e6, 3e6, 4e6) so
+// test also uses a disjoint `sample_time` base (T = 1e6, 2e6, … 5e6) so
 // that any accidental leakage across tests would fail loudly rather than
 // alias into a valid-looking slot.
 
@@ -1456,6 +1567,61 @@ fn do_io_operation_wraps_across_capacity_boundary() {
         do_read_input(t, &mut out);
 
         assert_eq!(out, input, "Wrap-around stress broken at cycle {cycle}");
+    }
+}
+
+#[test]
+fn do_io_operation_writer_stops_then_resumes() {
+    // The call app keeps reading after Klaar stops writing (quit, crash,
+    // engine stop). It must hear silence — not the last ~1.4 s of audio on a
+    // loop — and hear audio again once Klaar resumes.
+    let _guard = setup();
+    const T_BASE: u64 = 5_000_000;
+    const F: usize = 512;
+    const K: u64 = 2; // output leads input by K cycles
+    const CAPACITY_FRAMES: u64 = 65_536;
+
+    let payload = |cycle: u64| -> Vec<f32> {
+        (0..F * CH).map(|i| (cycle as usize * F * CH + i + 1) as f32).collect()
+    };
+    let t_at = |cycle: u64| T_BASE + cycle * F as u64;
+    let mut out = vec![0.0f32; F * CH];
+
+    // Phase 1: steady state, 16 cycles.
+    for cycle in 0..16u64 {
+        do_write_mix(t_at(cycle + K), &payload(cycle + K));
+        do_read_input(t_at(cycle), &mut out);
+        if cycle >= K {
+            assert_eq!(out, payload(cycle), "Steady-state read at cycle {cycle}");
+        }
+    }
+
+    // Phase 2: writer stops. The reader drains the K cycles already written,
+    // then must get silence for well over one full lap of the buffer.
+    let stop_cycle = 16u64;
+    let silent_cycles = 2 * CAPACITY_FRAMES / F as u64;
+    for cycle in stop_cycle..stop_cycle + K + silent_cycles {
+        do_read_input(t_at(cycle), &mut out);
+        if cycle < stop_cycle + K {
+            assert_eq!(out, payload(cycle), "Already-written cycle {cycle} must still play");
+        } else {
+            assert!(
+                out.iter().all(|&s| s == 0.0),
+                "Cycle {cycle}: reader must get silence after the writer stopped, not replay"
+            );
+        }
+    }
+
+    // Phase 3: writer resumes; audio returns once the reader catches up.
+    let resume = stop_cycle + K + silent_cycles;
+    for cycle in resume..resume + 16 {
+        do_write_mix(t_at(cycle + K), &payload(cycle + K));
+        do_read_input(t_at(cycle), &mut out);
+        if cycle >= resume + K {
+            assert_eq!(out, payload(cycle), "Audio must return after resume (cycle {cycle})");
+        } else {
+            assert!(out.iter().all(|&s| s == 0.0), "Pre-resume frames must be silence");
+        }
     }
 }
 

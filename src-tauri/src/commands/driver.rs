@@ -115,6 +115,21 @@ pub fn get_installed_driver_version() -> Option<String> {
     read_bundle_version(Path::new(KLAAR_DRIVER_PATH))
 }
 
+/// Read `CFBundleVersion` from the driver bundle shipped inside the app.
+///
+/// The enumeration gate compares this with the installed version and offers
+/// an optional update when the shipped driver is newer. Returns `None` when
+/// the bundle is missing (e.g. a dev build that never staged it) or
+/// unreadable, which suppresses the offer.
+#[tauri::command]
+pub fn get_bundled_driver_version<R: Runtime>(app_handle: AppHandle<R>) -> Option<String> {
+    let bundle = app_handle
+        .path()
+        .resolve("resources/Klaar.driver", BaseDirectory::Resource)
+        .ok()?;
+    read_bundle_version(&bundle)
+}
+
 fn read_bundle_version(bundle: &Path) -> Option<String> {
     let plist_path = bundle.join("Contents").join("Info.plist");
     let value = plist::Value::from_file(&plist_path).ok()?;

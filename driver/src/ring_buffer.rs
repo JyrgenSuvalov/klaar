@@ -4,212 +4,180 @@
 //! CoreAudio `AudioTimeStamp::mSampleTime` semantic). The writer places samples
 //! at `(sample_time as usize) & frame_mask`; the reader retrieves samples from
 //! the same frame address. Writer and reader agree on the absolute frame
-//! position via CoreAudio's safety-offset contract, so there is no producer /
-//! consumer race in the FIFO sense and no read/write cursors are required.
+//! position via CoreAudio's timestamps, so there are no FIFO read/write
+//! cursors: latency between WriteMix and ReadInput is determined entirely by
+//! `outputTime - inputTime` as computed by CoreAudio (safety offsets are 0).
 //!
-//! Writes go to `outputTime.mSampleTime % size`, reads come from
-//! `inputTime.mSampleTime % size`. Latency between WriteMix and ReadInput is
-//! determined entirely by `outputTime - inputTime` (both computed by CoreAudio
-//! from the device's safety offsets, which are 0), which converges latency
-//! to ~0.
+//! # Freshness
 //!
-//! - Underrun: a slot that has not been populated by any `write_at` since the
-//!   last `reset()` contains `0.0f32` samples. This is achieved by `reset()`
-//!   zero-filling the entire underlying storage.
-//! - "Overrun": `write_at(T + capacity_frames, data)` deterministically
-//!   overwrites the slot at `write_at(T, ...)` — both sample-times map to the
-//!   same frame index under the wrap. At steady state this is correct: the
-//!   slot is always being refilled before the next read.
+//! A positional slot keeps whatever was last stored in it, so without extra
+//! bookkeeping a reader that outruns the writer (the app stopped writing while
+//! a call app keeps reading) would replay audio from one lap ago, forever.
+//! The buffer therefore tracks `write_end`, the frame just past the most
+//! recent write, and maintains this invariant:
+//!
+//! > Every frame `t` in `[write_end - capacity, write_end)` holds the samples
+//! > written for exactly time `t`, or silence.
+//!
+//! The writer upholds it by zero-filling any gap it skips over (or the whole
+//! storage when time jumps backwards) before publishing a new `write_end`.
+//! The reader returns stored samples only for frames inside that window and
+//! silence for everything else — frames the writer has not reached yet, and
+//! frames so old they have been lapped.
+//!
+//! # Memory model
+//!
+//! Samples are stored as `f32` bit patterns in `AtomicU32`s and accessed with
+//! `Relaxed` ordering, so concurrent access to the same slot is never a data
+//! race (a lapping writer can at worst hand the reader a mix of old and new
+//! samples, which is an audible glitch, not undefined behaviour). On arm64 and
+//! x86-64 a relaxed 32-bit load/store is an ordinary `ldr`/`str`/`mov`.
+//! `write_end` is published with `Release` after the sample stores and read
+//! with `Acquire` before the sample loads, so a reader that sees a given
+//! `write_end` also sees every sample (and every zero-fill) written before it.
 
-use std::cell::UnsafeCell;
-use std::sync::atomic::{compiler_fence, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use crate::constants::CHANNEL_COUNT;
 
+const CH: usize = CHANNEL_COUNT as usize;
+
+/// `write_end` value meaning "nothing written since the last reset". Real
+/// writes always publish `start + frames >= 1`.
+const NOTHING_WRITTEN: u64 = 0;
+
 /// Lock-free positional ring buffer for interleaved `f32` audio samples.
 ///
-/// Thread safety contract:
-/// - Exactly one thread may call `write_at()` (the producer / WriteMix thread).
-/// - Exactly one thread may call `read_at()` (the consumer / ReadInput thread).
-/// - `reset()` and `resize()` must only be called when no IO is active.
+/// Intended for one writer thread (WriteMix) and any number of reader threads
+/// (ReadInput). All methods take `&self` and are memory-safe under any
+/// interleaving; the single-writer assumption only affects whether the
+/// freshness bookkeeping stays exact.
 ///
 /// Capacity is expressed in **frames** and is always a power of two so that
 /// position masking uses bitwise AND instead of modulo. Each frame holds
 /// `CHANNEL_COUNT` interleaved `f32` samples.
 pub struct RingBuffer {
-    /// Sample storage — `capacity_frames * CHANNEL_COUNT` interleaved `f32`s.
-    /// Allocated once, resized only during config changes with IO stopped.
-    ///
-    /// Wrapped in `UnsafeCell` because `write_at()` mutates the contents
-    /// through a shared `&self` reference. Without the `UnsafeCell`, deriving a
-    /// `*mut f32` from `&Vec<f32>` and writing through it would violate Rust's
-    /// aliasing rules (UB even though the positional-addressing access pattern
-    /// prevents actual data races).
-    buffer: UnsafeCell<Vec<f32>>,
+    /// `capacity_frames * CHANNEL_COUNT` interleaved samples as `f32` bits.
+    samples: Box<[AtomicU32]>,
     /// Bitmask for wrapping frame positions: `capacity_frames - 1`.
     frame_mask: usize,
     /// Capacity in frames (power of two).
     capacity_frames: usize,
+    /// Absolute frame just past the most recent write, or `NOTHING_WRITTEN`.
+    write_end: AtomicU64,
 }
 
 impl RingBuffer {
     /// Create a new positional ring buffer with the given capacity in frames.
     ///
     /// `capacity_frames` is rounded up to the next power of two if not already
-    /// one. The underlying storage holds `capacity_frames * CHANNEL_COUNT`
-    /// `f32` samples, zero-initialised so that reads of never-written slots
-    /// return silence.
+    /// one. Storage starts zeroed.
     ///
     /// Panics if `capacity_frames` is 0.
     pub fn new(capacity_frames: usize) -> Self {
         assert!(capacity_frames > 0, "Ring buffer capacity must be > 0");
         let capacity_frames = capacity_frames.next_power_of_two();
-        let sample_count = capacity_frames * CHANNEL_COUNT as usize;
+        let samples = (0..capacity_frames * CH).map(|_| AtomicU32::new(0)).collect();
         Self {
-            buffer: UnsafeCell::new(vec![0.0f32; sample_count]),
+            samples,
             frame_mask: capacity_frames - 1,
             capacity_frames,
+            write_end: AtomicU64::new(NOTHING_WRITTEN),
         }
     }
 
-    /// Write interleaved samples into the slot keyed by absolute `sample_time`.
+    /// Write interleaved samples for the frames starting at `sample_time`.
     ///
     /// `sample_time` is a frame count (matches `AudioTimeStamp::mSampleTime`).
-    /// The frame slot is `(sample_time as usize) & frame_mask`. `data.len()`
-    /// must be a multiple of `CHANNEL_COUNT`; callers pass
-    /// `inIOBufferFrameSize * CHANNEL_COUNT` interleaved samples.
+    /// `data.len()` should be a multiple of `CHANNEL_COUNT`; a trailing
+    /// partial frame is ignored. More than one buffer's worth of data is
+    /// clamped to the capacity (the excess would alias across the wrap).
     ///
-    /// If the write straddles the end of the underlying buffer, it splits into
-    /// two `copy_nonoverlapping` calls.
+    /// If the write starts after the previous write ended, the skipped frames
+    /// are zero-filled first so a later read cannot see lapped data there. If
+    /// the write ends before the previous write ended (time went backwards),
+    /// the whole storage is zero-filled first.
     ///
     /// # Real-time safety
-    /// No allocations, no locks, no syscalls. O(n) copy only.
+    /// No allocations, no locks, no syscalls. O(n) in the frames written, plus
+    /// at most one full-buffer zero-fill on the first write after the writer
+    /// paused or the timeline jumped.
     pub fn write_at(&self, sample_time: u64, data: &[f32]) {
-        let frame_index = (sample_time as usize) & self.frame_mask;
-        let start_sample = frame_index * CHANNEL_COUNT as usize;
-        let sample_count = self.capacity_frames * CHANNEL_COUNT as usize;
-        let len = data.len();
+        let frames = (data.len() / CH).min(self.capacity_frames) as u64;
+        if frames == 0 {
+            return;
+        }
+        let end = sample_time.saturating_add(frames);
+        let prev_end = self.write_end.load(Ordering::Relaxed);
 
-        // If the caller ever passes more than one full buffer's worth of data,
-        // silently clamp — the trailing samples would alias across the wrap.
-        // In practice `len == io_buffer_frame_size * CHANNEL_COUNT` which is
-        // always much less than `sample_count`, but this guard costs nothing.
-        let len = len.min(sample_count);
-
-        // SAFETY: The SPSC / positional contract guarantees there is no
-        // concurrent mutation of the same frame slot. The underlying `Vec<f32>`
-        // is never reallocated while IO is active. Mutation through
-        // `UnsafeCell::get()` is legal because the buffer is wrapped in
-        // `UnsafeCell`.
-        let buf_ptr = unsafe { (*self.buffer.get()).as_mut_ptr() };
-        let first_chunk = (sample_count - start_sample).min(len);
-
-        unsafe {
-            std::ptr::copy_nonoverlapping(data.as_ptr(), buf_ptr.add(start_sample), first_chunk);
-
-            if first_chunk < len {
-                std::ptr::copy_nonoverlapping(
-                    data.as_ptr().add(first_chunk),
-                    buf_ptr,
-                    len - first_chunk,
-                );
+        if prev_end != NOTHING_WRITTEN {
+            if sample_time > prev_end {
+                // Gap: frames in [prev_end, sample_time) were never written in
+                // this lap. Only the last `capacity` of them share slots with
+                // anything a reader could still ask for.
+                let gap_start = prev_end.max(sample_time.saturating_sub(self.capacity_frames as u64));
+                self.zero_frames(gap_start, (sample_time - gap_start) as usize);
+            } else if end < prev_end {
+                // Timeline moved backwards: slots outside the new write may hold
+                // samples for times other than the ones the new window maps
+                // them to. Clearing everything is the only safe option.
+                self.zero_frames(0, self.capacity_frames);
             }
         }
 
-        // A Release fence after the stores ensures any subsequent Acquire fence
-        // in the reader observes these writes. There are no atomic positions to
-        // update — writer and reader agree on absolute frame positions via the
-        // `sample_time` argument passed by CoreAudio.
-        compiler_fence(Ordering::Release);
+        self.for_each_slot(sample_time, frames as usize, |slot, i| {
+            slot.store(data[i].to_bits(), Ordering::Relaxed);
+        });
+
+        self.write_end.store(end, Ordering::Release);
     }
 
-    /// Read interleaved samples from the slot keyed by absolute `sample_time`.
+    /// Fill `out` with the interleaved samples for the frames starting at
+    /// `sample_time`.
     ///
-    /// Symmetric to `write_at`. If no `write_at` has populated this slot since
-    /// the last `reset()`, `out` is filled with zeros (because `reset()`
-    /// zero-fills the underlying storage).
-    ///
-    /// `out.len()` must be a multiple of `CHANNEL_COUNT`; callers pass
-    /// `inIOBufferFrameSize * CHANNEL_COUNT` samples.
+    /// Frames the writer has not reached yet, and frames more than one
+    /// capacity behind the latest write, come back as silence. Reads never
+    /// modify the buffer.
     ///
     /// # Real-time safety
-    /// No allocations, no locks, no syscalls. O(n) copy only.
+    /// No allocations, no locks, no syscalls. O(n) only.
     pub fn read_at(&self, sample_time: u64, out: &mut [f32]) {
-        // Acquire fence before the loads ensures we observe any Release stores
-        // the writer has performed.
-        compiler_fence(Ordering::Acquire);
+        let frames = out.len() / CH;
+        let end = self.write_end.load(Ordering::Acquire);
+        let valid_start = end.saturating_sub(self.capacity_frames as u64);
 
-        let frame_index = (sample_time as usize) & self.frame_mask;
-        let start_sample = frame_index * CHANNEL_COUNT as usize;
-        let sample_count = self.capacity_frames * CHANNEL_COUNT as usize;
-        let len = out.len().min(sample_count);
+        // Intersect [sample_time, sample_time + frames) with the valid window
+        // [valid_start, end). Both are contiguous, so the result is a run of
+        // leading silence, a run of stored samples, then trailing silence.
+        let req_end = sample_time.saturating_add(frames as u64);
+        let copy_start = sample_time.max(valid_start);
+        let copy_end = req_end.min(end);
 
-        // SAFETY: Reading via `UnsafeCell::get()` — the writer only mutates
-        // slots it owns under the positional contract; our read addresses do
-        // not overlap with a concurrent write of the same slot at steady
-        // state. The underlying `Vec<f32>` is not reallocated while IO is
-        // active.
-        let buf_ptr = unsafe { (*self.buffer.get()).as_ptr() };
-        let first_chunk = (sample_count - start_sample).min(len);
-
-        unsafe {
-            std::ptr::copy_nonoverlapping(buf_ptr.add(start_sample), out.as_mut_ptr(), first_chunk);
-
-            if first_chunk < len {
-                std::ptr::copy_nonoverlapping(
-                    buf_ptr,
-                    out.as_mut_ptr().add(first_chunk),
-                    len - first_chunk,
-                );
-            }
+        if copy_start >= copy_end {
+            out.fill(0.0);
+            return;
         }
+
+        let lead = ((copy_start - sample_time) as usize) * CH;
+        let copy_len = ((copy_end - copy_start) as usize) * CH;
+        out[..lead].fill(0.0);
+        let copied = &mut out[lead..lead + copy_len];
+        self.for_each_slot(copy_start, copy_len / CH, |slot, i| {
+            copied[i] = f32::from_bits(slot.load(Ordering::Relaxed));
+        });
+        out[lead + copy_len..].fill(0.0);
     }
 
-    /// Zero-fill the entire underlying storage.
+    /// Zero the storage and forget all writes.
     ///
-    /// With positional indexing there are no read/write cursors to reset —
-    /// silence at a given `sample_time` must be represented by an actual zero
-    /// in storage. A subsequent `read_at(T, out)` for any slot that has not
-    /// been populated by a `write_at` since this call will return zeros.
-    ///
-    /// # Real-time safety
-    /// **Not RT-safe.** This is a full-buffer memset (at default sizing:
-    /// 131_072 `f32`s = 512 KiB). Call only during `StartIO` first-client
-    /// transition or `PerformDeviceConfigurationChange`, never from the RT
-    /// thread.
-    ///
-    /// # Safety contract
-    /// Must only be called when IO is not active (no concurrent `read_at` /
-    /// `write_at` calls).
+    /// Called on the first-client `StartIO` and on a sample-rate change, where
+    /// the timeline restarts. O(capacity); not intended for the IO thread,
+    /// though it is memory-safe to call concurrently with IO.
     pub fn reset(&self) {
-        // SAFETY: Caller guarantees no concurrent IO. `UnsafeCell::get()` plus
-        // the contract means we have exclusive access here.
-        let buf = unsafe { &mut *self.buffer.get() };
-        buf.fill(0.0);
-    }
-
-    /// Resize the ring buffer to a new capacity in frames.
-    ///
-    /// `capacity_frames` is rounded up to the next power of two. All existing
-    /// data is discarded and storage is zero-filled.
-    ///
-    /// # Real-time safety
-    /// **Not RT-safe.** Reallocates the underlying `Vec<f32>` and zero-fills
-    /// it. Call only during `PerformDeviceConfigurationChange` with IO
-    /// stopped.
-    ///
-    /// # Safety contract
-    /// Must only be called when IO is not active.
-    pub fn resize(&mut self, capacity_frames: usize) {
-        assert!(capacity_frames > 0, "Ring buffer capacity must be > 0");
-        let capacity_frames = capacity_frames.next_power_of_two();
-        let sample_count = capacity_frames * CHANNEL_COUNT as usize;
-        // &mut self gives exclusive access, so UnsafeCell::get_mut() is safe.
-        let buf = self.buffer.get_mut();
-        buf.resize(sample_count, 0.0);
-        buf.fill(0.0);
-        self.frame_mask = capacity_frames - 1;
-        self.capacity_frames = capacity_frames;
+        self.write_end.store(NOTHING_WRITTEN, Ordering::Relaxed);
+        for slot in self.samples.iter() {
+            slot.store(0, Ordering::Relaxed);
+        }
     }
 
     /// Capacity in frames (power of two). Test-only helper.
@@ -217,21 +185,26 @@ impl RingBuffer {
     pub fn capacity_frames(&self) -> usize {
         self.capacity_frames
     }
-}
 
-// SAFETY: RingBuffer is safe to share between threads because:
-// - The positional API means writer and reader address absolute frame slots
-//   agreed upon externally (via CoreAudio `mSampleTime`), not producer /
-//   consumer cursors. There are no atomics to race on.
-// - The `Vec<f32>` buffer is wrapped in `UnsafeCell`, so interior mutation
-//   through `&self` is legal under Rust's aliasing rules.
-// - The buffer is never reallocated while shared (`resize` takes `&mut self`).
-// - At steady state CoreAudio's safety-offset contract ensures writer and
-//   reader operate on different frame slots at any instant. Compiler fences
-//   with Acquire/Release ordering on storage ensure store-store / load-load
-//   ordering where needed.
-//
-// UnsafeCell is !Sync by default, so we must manually assert Sync for
-// RingBuffer.
-unsafe impl Sync for RingBuffer {}
-unsafe impl Send for RingBuffer {}
+    /// Zero `frames` frames starting at absolute frame `start`.
+    fn zero_frames(&self, start: u64, frames: usize) {
+        self.for_each_slot(start, frames, |slot, _| slot.store(0, Ordering::Relaxed));
+    }
+
+    /// Visit the sample slots for `frames` frames starting at absolute frame
+    /// `start`, wrapping at the end of storage. `f` receives each slot and its
+    /// offset in samples from `start`. `frames` must be `<= capacity_frames`.
+    #[inline]
+    fn for_each_slot(&self, start: u64, frames: usize, mut f: impl FnMut(&AtomicU32, usize)) {
+        debug_assert!(frames <= self.capacity_frames);
+        let first = (start as usize & self.frame_mask) * CH;
+        let len = frames * CH;
+        let head = (self.samples.len() - first).min(len);
+        for (i, slot) in self.samples[first..first + head].iter().enumerate() {
+            f(slot, i);
+        }
+        for (i, slot) in self.samples[..len - head].iter().enumerate() {
+            f(slot, head + i);
+        }
+    }
+}
