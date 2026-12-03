@@ -96,6 +96,8 @@ pnpm typecheck                               # TypeScript type-check
 (cd driver && cargo test)                    # HAL driver
 (cd src-tauri && cargo clippy --all-targets -- -D warnings)
 (cd driver && cargo clippy --all-targets -- -D warnings)
+(cd src-tauri && cargo fmt --check)          # Rust formatting (CI checks it;
+(cd driver && cargo fmt --check)             # drop --check to fix)
 ```
 
 There is no Cargo workspace at the repo root: the app (`src-tauri/`) and
