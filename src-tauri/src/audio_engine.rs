@@ -672,6 +672,42 @@ mod tests {
         assert_eq!(heard, clip, "every sample delivered, in order");
     }
 
+    /// The headphones pull 4 render blocks at a time, a render block out of
+    /// phase with the virtual device: without a cushion each pull would find
+    /// one block short and play a gap inside the clip.
+    #[test]
+    fn headphones_pulling_bigger_blocks_hear_no_gaps_inside_the_clip() {
+        const HP_BLOCK: usize = BLOCK * 4;
+        let mut rig = Rig::new(false);
+        let len = BLOCK * 40 + BLOCK / 3;
+        let clip: Vec<f32> = (0..len).map(|i| 0.1 + 0.5 * i as f32 / len as f32).collect();
+        let playback = Arc::new(Playback::new(&clip, SR as u32));
+        rig.state.set_playback(playback.clone());
+        while !rig.renderer.listen_back_fade.is_silent() {
+            rig.render(&[0.0; BLOCK]);
+        }
+
+        let mut primed = false;
+        let mut heard = Vec::new();
+        rig.render(&[0.0; BLOCK]);
+        for _ in 0..200 {
+            let mut pull = [f32::NAN; HP_BLOCK];
+            playback.fill_headphones(&mut pull, &mut primed);
+            heard.extend_from_slice(&pull);
+            for _ in 0..HP_BLOCK / BLOCK {
+                rig.render(&[0.0; BLOCK]);
+            }
+            if playback.is_finished() {
+                break;
+            }
+        }
+        assert!(playback.is_finished(), "clip never finished");
+
+        let start = heard.iter().position(|&s| s != 0.0).expect("clip never heard");
+        assert_eq!(&heard[start..start + len], &clip[..], "gap or glitch inside the clip");
+        assert!(heard[start + len..].iter().all(|&s| s == 0.0));
+    }
+
     #[test]
     fn playback_is_processed_exactly_once() {
         let mut rig = Rig::new(true);

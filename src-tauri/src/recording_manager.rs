@@ -33,9 +33,15 @@ use uuid::Uuid;
 use crate::engine_state::AudioEngineState;
 use crate::rt::AudioRing;
 
-/// Monitoring hop (render callback → headphone callback): ~170 ms at 48 kHz,
-/// enough to absorb scheduling jitter between the two devices.
+/// Monitoring hop (render callback → headphone callback): ~170 ms at 48 kHz.
 const MONITOR_RING_CAPACITY: usize = 8192;
+
+/// How much processed clip the headphone side waits for before it starts
+/// (and restarts after an underrun) playing. The two devices' callbacks run
+/// at different block sizes and phases; without this cushion every time the
+/// headphones ask for more than has arrived the shortfall is a gap in the
+/// middle of the clip.
+const MONITOR_PRIME: Duration = Duration::from_millis(30);
 
 /// How long past the clip's own length a playback may run before
 /// `poll_playback` gives up on it. Covers a slow-starting output (Bluetooth
@@ -73,6 +79,8 @@ pub struct Playback {
     clip_done: AtomicBool,
     /// Real-time length of the whole clip.
     duration: Duration,
+    /// [`MONITOR_PRIME`] in samples at the clip's rate.
+    prime_samples: usize,
 }
 
 impl Playback {
@@ -82,6 +90,7 @@ impl Playback {
             monitor: AudioRing::new(MONITOR_RING_CAPACITY),
             clip_done: AtomicBool::new(false),
             duration: Duration::from_secs_f64(samples.len() as f64 / f64::from(sample_rate.max(1))),
+            prime_samples: (MONITOR_PRIME.as_secs_f64() * f64::from(sample_rate)) as usize,
         }
     }
 
@@ -97,14 +106,48 @@ impl Playback {
             self.clip_done.store(true, Ordering::Release);
             return ClipBlock::Exhausted;
         }
+        // A block bigger than the whole ring takes only a ring's worth of
+        // the clip (once the ring is empty); the rest of the block is
+        // silence, so nothing taken from the clip can be dropped on push.
+        let take = out.len().min(self.monitor.capacity());
         let room = self.monitor.capacity() - self.monitor.len();
-        // A block bigger than the whole ring can never fit; take what does.
-        if !ready || room < out.len().min(self.monitor.capacity()) {
+        if !ready || room < take {
             return ClipBlock::Waiting;
         }
-        let n = self.clip.pop(out);
+        let n = self.clip.pop(&mut out[..take]);
         out[n..].fill(0.0);
         ClipBlock::Played
+    }
+
+    /// Headphone callback: fill `out` from the monitor ring. `primed` is the
+    /// callback's own state, starting `false`.
+    ///
+    /// Plays silence until the ring holds a cushion of at least one block
+    /// and [`MONITOR_PRIME`] (or the clip has been fully rendered), then
+    /// plays from it. An underrun mid-clip drops back to priming, so a late
+    /// render turns into one longer pause rather than a run of gaps.
+    /// Real-time safe.
+    #[inline]
+    pub fn fill_headphones(&self, out: &mut [f32], primed: &mut bool) {
+        let clip_done = self.clip_done.load(Ordering::Acquire);
+        if !*primed {
+            // Room-gated pushes may never quite fill the ring, so never ask
+            // for more than half of it.
+            let cushion = self
+                .prime_samples
+                .max(out.len())
+                .min(self.monitor.capacity() / 2);
+            if !clip_done && self.monitor.len() < cushion {
+                out.fill(0.0);
+                return;
+            }
+            *primed = true;
+        }
+        let n = self.monitor.pop(out);
+        out[n..].fill(0.0);
+        if n < out.len() && !clip_done {
+            *primed = false;
+        }
     }
 
     /// The processed-clip ring: pushed by the render callback, popped by the
@@ -448,15 +491,20 @@ fn open_headphone_unit(
 
     type OutputArgs = render_callback::Args<data::NonInterleaved<f32>>;
 
+    let mut primed = false;
     unit.set_render_callback(move |args: OutputArgs| {
         let num_frames = args.num_frames;
         let mut data = args.data;
+        let mut channels = data.channels_mut();
 
-        for channel in data.channels_mut() {
-            let out = &mut channel[..num_frames];
-            let read = playback.monitor().pop(out);
-            // Zero any unfilled frames (ring underrun)
-            out[read..].fill(0.0);
+        if let Some(first) = channels.next() {
+            let first = &mut first[..num_frames];
+            playback.fill_headphones(first, &mut primed);
+            // The stream format is mono; mirror defensively if the device
+            // ever hands us more channels.
+            for channel in channels {
+                channel[..num_frames].copy_from_slice(first);
+            }
         }
 
         Ok(())
@@ -632,6 +680,77 @@ mod tests {
         let mut sink = [0.0f32; 1];
         pb.monitor().pop(&mut sink);
         assert_eq!(pb.next_block(&mut block, true), ClipBlock::Played);
+    }
+
+    #[test]
+    fn block_bigger_than_the_monitor_takes_only_what_the_monitor_holds() {
+        let clip: Vec<f32> = (0..MONITOR_RING_CAPACITY * 2).map(|i| i as f32).collect();
+        let pb = Playback::new(&clip, SR);
+        let mut block = vec![9.0f32; MONITOR_RING_CAPACITY + 100];
+
+        assert_eq!(pb.next_block(&mut block, true), ClipBlock::Played);
+        assert_eq!(&block[..MONITOR_RING_CAPACITY], &clip[..MONITOR_RING_CAPACITY]);
+        assert!(block[MONITOR_RING_CAPACITY..].iter().all(|&s| s == 0.0));
+        assert_eq!(pb.monitor().push(&block), MONITOR_RING_CAPACITY);
+
+        drain(pb.monitor());
+        assert_eq!(pb.next_block(&mut block, true), ClipBlock::Played);
+        assert_eq!(
+            &block[..MONITOR_RING_CAPACITY],
+            &clip[MONITOR_RING_CAPACITY..],
+            "the clip resumes where the previous block stopped: nothing was dropped"
+        );
+    }
+
+    /// 30 ms at the test rate of 100 Hz rounds to 3 samples, so the cushion
+    /// is set by the block size here.
+    #[test]
+    fn headphones_wait_for_a_cushion_before_playing() {
+        let pb = Playback::new(&[0.5; 40], SR);
+        let mut primed = false;
+        let mut out = [9.0f32; 8];
+
+        pb.monitor().push(&[0.5; 7]);
+        pb.fill_headphones(&mut out, &mut primed);
+        assert_eq!(out, [0.0; 8], "less than a block buffered: stay silent");
+        assert!(!primed);
+        assert_eq!(pb.monitor().len(), 7, "priming consumes nothing");
+
+        pb.monitor().push(&[0.5; 1]);
+        pb.fill_headphones(&mut out, &mut primed);
+        assert!(primed);
+        assert_eq!(out, [0.5; 8]);
+    }
+
+    #[test]
+    fn underrun_mid_clip_re_primes() {
+        let pb = Playback::new(&[0.5; 40], SR);
+        let mut primed = true;
+        let mut out = [9.0f32; 8];
+
+        pb.monitor().push(&[0.5; 3]);
+        pb.fill_headphones(&mut out, &mut primed);
+        assert_eq!(out, [0.5, 0.5, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        assert!(!primed, "underrun while the clip is still playing");
+
+        pb.monitor().push(&[0.5; 5]);
+        pb.fill_headphones(&mut out, &mut primed);
+        assert_eq!(out, [0.0; 8], "waits for a full cushion again");
+    }
+
+    #[test]
+    fn the_tail_plays_without_a_full_cushion_once_the_clip_is_rendered() {
+        let pb = Playback::new(&[0.5; 3], SR);
+        let mut block = [0.0f32; 4];
+        assert_eq!(pb.next_block(&mut block, true), ClipBlock::Played);
+        pb.monitor().push(&block[..3]);
+        assert_eq!(pb.next_block(&mut block, true), ClipBlock::Exhausted);
+
+        let mut primed = false;
+        let mut out = [9.0f32; 8];
+        pb.fill_headphones(&mut out, &mut primed);
+        assert_eq!(out, [0.5, 0.5, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        assert!(pb.is_finished());
     }
 
     #[test]
