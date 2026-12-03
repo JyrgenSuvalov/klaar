@@ -1,9 +1,14 @@
 /// Device disconnection monitoring.
 ///
 /// Uses `coreaudio::audio_unit::macos_helpers::AliveListener` to detect when
-/// the selected input or output device is unplugged. A background thread polls
-/// both listeners at 500 ms intervals. On disconnection it calls the provided
-/// callback (which stops the engine and emits a Tauri event to the frontend).
+/// the engine's input or output device stops being alive. A background thread
+/// polls both listeners at 500 ms intervals. On disconnection it calls the
+/// provided callback once (which stops the engine run it was started for and
+/// notifies the frontend).
+///
+/// Kept alongside `DeviceChangeListener`, which catches devices leaving the
+/// device list: liveness is a separate CoreAudio property, and the two are
+/// not guaranteed to change together.
 use coreaudio::audio_unit::macos_helpers::AliveListener;
 use coreaudio::sys::AudioDeviceID;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,7 +19,9 @@ use std::time::Duration;
 /// Runs in the background and calls `on_disconnect` when either device dies.
 ///
 /// Dropped when the engine is stopped — the background thread exits at the next
-/// poll cycle via the `running` atomic flag.
+/// poll cycle via the `running` atomic flag. A callback can still be in flight
+/// when the monitor is dropped, so the callback itself must check that the
+/// run it belongs to is still the live one.
 pub struct DeviceMonitor {
     running: Arc<AtomicBool>,
 }
@@ -40,16 +47,16 @@ impl DeviceMonitor {
                 return;
             }
 
-            let mut disconnected = false;
-
-            while running_clone.load(Ordering::Relaxed) {
+            loop {
                 thread::sleep(Duration::from_millis(500));
-
-                if !disconnected
-                    && (!input_listener.is_alive() || !output_listener.is_alive())
-                {
-                    disconnected = true;
+                // Re-check after the sleep: the engine may have been stopped
+                // (and this monitor dropped) while we slept.
+                if !running_clone.load(Ordering::Acquire) {
+                    break;
+                }
+                if !input_listener.is_alive() || !output_listener.is_alive() {
                     on_disconnect();
+                    break;
                 }
             }
 
@@ -62,6 +69,6 @@ impl DeviceMonitor {
 
 impl Drop for DeviceMonitor {
     fn drop(&mut self) {
-        self.running.store(false, Ordering::Relaxed);
+        self.running.store(false, Ordering::Release);
     }
 }

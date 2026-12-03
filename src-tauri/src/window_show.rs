@@ -13,7 +13,8 @@
 //!    next gains focus.
 //! 2. Recreates the `main` webview if it was destroyed externally
 //!    (defensive — nothing in our own code destroys it any more).
-//! 3. Reattaches the close-intercept handler via [`attach_window_handlers`].
+//! 3. Attaches the close-intercept handler via [`attach_window_handlers`]
+//!    to a recreated window (the original gets it once, in `setup()`).
 //! 4. Calls `show()` + `set_focus()`.
 //! 5. Refreshes the tray Show/Hide label.
 //!
@@ -92,28 +93,22 @@ pub fn attach_window_handlers<R: Runtime>(app: &AppHandle<R>, window: &WebviewWi
     });
 }
 
-/// Internal: ensure the `main` window exists, attach handlers, then
-/// `show()` + `set_focus()`. If the window was destroyed externally the
-/// rebuild branch recreates it via `WebviewWindowBuilder` mirroring the
-/// `tauri.conf.json` config — defensive only; nothing in our own code
-/// destroys the window.
+/// Internal: ensure the `main` window exists, then `show()` +
+/// `set_focus()`. If the window was destroyed externally the rebuild branch
+/// recreates it via `WebviewWindowBuilder` mirroring the `tauri.conf.json`
+/// config — defensive only; nothing in our own code destroys the window.
 fn ensure_visible<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::error::Error>> {
     let window = if let Some(existing) = app.get_webview_window(MAIN_WINDOW_LABEL) {
         existing
     } else {
         log::info!("show_main_window: building main window");
-        build_main_window(app)?
+        let window = build_main_window(app)?;
+        // `on_window_event` is additive, so handlers are attached exactly
+        // once per window: here for a rebuilt window, in `setup()` for the
+        // auto-created one.
+        attach_window_handlers(app, &window);
+        window
     };
-
-    // Always (re)attach the close handler. Tauri's `on_window_event` is
-    // additive (multiple listeners stack), so for an already-handled
-    // window this would register a second handler. In practice the
-    // re-show path either (a) goes through this helper for the first
-    // time after the inlined registration in `setup()`, or (b) operates
-    // on a freshly-created window that has no handler yet. Idempotency
-    // is acceptable: the second handler also calls `prevent_close()` and
-    // `hide()`, which are idempotent themselves.
-    attach_window_handlers(app, &window);
 
     window.show()?;
     window.set_focus()?;

@@ -6,7 +6,6 @@
 ///   - set_processing_enabled / get_processing_enabled
 ///   - get_meters
 ///   - set_param / set_bypass / set_eq_band
-///   - stop_engine
 ///   - list_profiles / save_profile / load_profile / update_profile / delete_profile
 ///   - get_settings / set_auto_launch / restore_session
 ///   - is_driver_file_present / is_driver_installed / get_installed_driver_version
@@ -17,9 +16,9 @@ pub mod driver;
 pub mod mute;
 pub mod system;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Emitter, Runtime, State};
+use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 use crate::device_manager::{self, AudioDevice};
 use crate::device_monitor::DeviceMonitor;
 use crate::engine_state::{AudioEngineState, MeterData};
@@ -32,31 +31,70 @@ use crate::recording_manager::RecordingManager;
 use crate::settings_manager::{SettingsManager, AppSettings};
 use crate::window_readiness::WindowReadiness;
 
+/// Event telling the frontend the engine stopped because a device it was
+/// using went away (or changed format). The frontend shows the
+/// disconnected banner and auto-reconnects when the devices come back.
+pub const DEVICE_DISCONNECTED_EVENT: &str = "audio://device-disconnected";
+
 // ────────────────────────────────────────────────────────────────────────────
 // App state managed by Tauri
 // ────────────────────────────────────────────────────────────────────────────
 
 /// Tauri-managed state wrapping the audio engine behind a Mutex.
 ///
-/// The Mutex is NOT on the audio thread — it's only locked by command handlers
-/// and the device-monitor callback (all non-real-time callers).
+/// The `engine` Mutex is the engine lifecycle lock: starting, stopping and
+/// the `spectrum_reader` / `monitor` / `running` / `run_generation`
+/// bookkeeping all happen while holding it, so they can never disagree.
+/// Nothing that dispatches to the main thread (tray, menus, windows) may run
+/// while it is held, and main-thread code never takes it — `is_running`
+/// reads the `running` mirror instead. Either rule alone prevents the
+/// main-thread/engine-lock deadlock; both keep the main thread responsive
+/// while CoreAudio is slow to start.
+///
+/// The selected input lives in `SettingsManager` (`input_device_id`); the
+/// devices actually in use live in the running `AudioEngine`.
 pub struct EngineHandle {
-    pub engine: Mutex<AudioEngine>,
-    pub monitor: Mutex<Option<DeviceMonitor>>,
+    engine: Mutex<AudioEngine>,
+    monitor: Mutex<Option<DeviceMonitor>>,
     pub state: Arc<AudioEngineState>,
     pub dsp_params: Arc<DspParams>,
     /// Spectrum reader — created when engine starts, None when stopped.
-    /// Only locked by IPC command handlers, never by the audio thread.
+    /// Never locked by the audio thread. Lock order: `engine` before this.
     pub spectrum_reader: Mutex<Option<SpectrumReader>>,
-    // Currently selected device UIDs (written/read by command handlers only)
-    pub input_uid: Mutex<Option<String>>,
-    pub output_uid: Mutex<Option<String>>,
+    /// Mirror of `engine.is_running()`, written only under the engine lock.
+    running: AtomicBool,
+    /// Incremented under the engine lock on every successful start, so an
+    /// asynchronous observer of one run (the device monitor, the device
+    /// listeners) can stop that run without stopping a newer one.
+    run_generation: AtomicU64,
     /// One-shot flag: `true` when `tauri-plugin-global-shortcut` failed to
     /// register `Ctrl+Shift+M` at startup (typically because another app
     /// already owns the chord). Read-and-clear via `get_hotkey_warning`;
     /// the frontend surfaces a toast on the next config-window mount, then
     /// the flag is cleared so subsequent mounts don't re-show the warning.
     pub hotkey_registration_failed: AtomicBool,
+}
+
+/// Why the engine was stopped from the backend. Every reason is a device
+/// problem the frontend must hear about, so every stop emits
+/// [`DEVICE_DISCONNECTED_EVENT`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopReason {
+    /// An in-use device disappeared from the device list.
+    DeviceRemoved,
+    /// An in-use device reported itself as no longer alive.
+    DeviceDied,
+    /// An in-use device's nominal sample rate no longer matches the engine.
+    SampleRateChanged,
+}
+
+/// The devices and identity of the run that is currently live.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunSnapshot {
+    pub generation: u64,
+    pub input_uid: String,
+    pub output_uid: String,
+    pub sample_rate: u32,
 }
 
 impl EngineHandle {
@@ -67,10 +105,81 @@ impl EngineHandle {
             state,
             dsp_params,
             spectrum_reader: Mutex::new(None),
-            input_uid: Mutex::new(None),
-            output_uid: Mutex::new(None),
+            running: AtomicBool::new(false),
+            run_generation: AtomicU64::new(0),
             hotkey_registration_failed: AtomicBool::new(false),
         }
+    }
+
+    /// Whether the engine is running. Lock-free; safe on the main thread.
+    pub fn is_running(&self) -> bool {
+        self.running.load(Ordering::Acquire)
+    }
+
+    /// The live run, or `None` when the engine is stopped.
+    pub fn running_snapshot(&self) -> Option<RunSnapshot> {
+        let engine = self.engine.lock().unwrap_or_else(|e| e.into_inner());
+        if !engine.is_running() {
+            return None;
+        }
+        Some(RunSnapshot {
+            generation: self.run_generation.load(Ordering::Acquire),
+            input_uid: engine.input_device_uid.clone()?,
+            output_uid: engine.output_device_uid.clone()?,
+            sample_rate: engine.current_sample_rate()?,
+        })
+    }
+
+    /// Record a successful start. Caller holds the engine lock.
+    fn mark_started_locked(&self, spectrum_reader: SpectrumReader) -> u64 {
+        *self.spectrum_reader.lock().unwrap_or_else(|e| e.into_inner()) = Some(spectrum_reader);
+        self.running.store(true, Ordering::Release);
+        self.run_generation.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    /// Drop everything tied to a run. Caller holds the engine lock and has
+    /// already stopped (or failed to start) the engine.
+    fn clear_run_locked(&self) {
+        *self.spectrum_reader.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.monitor.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.running.store(false, Ordering::Release);
+    }
+
+    /// Stop the engine if it is running and, when `generation` is given,
+    /// still on that run. Returns whether a running engine was stopped.
+    /// Takes no Tauri action, so it is safe under any caller.
+    fn stop_engine_if(&self, generation: Option<u64>) -> bool {
+        let mut engine = self.engine.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.running.load(Ordering::Acquire) {
+            return false;
+        }
+        if generation.is_some_and(|g| g != self.run_generation.load(Ordering::Acquire)) {
+            return false;
+        }
+        engine.stop();
+        self.clear_run_locked();
+        true
+    }
+
+    /// The single "engine stopped because of a device problem" routine:
+    /// stops the engine (only the run `generation` if given), clears the
+    /// spectrum reader and device monitor, turns the tray red and tells the
+    /// frontend. A no-op when the engine is already stopped or a newer run
+    /// has replaced `generation`. Must not be called with the engine lock
+    /// held.
+    pub fn stop<R: Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        generation: Option<u64>,
+        reason: StopReason,
+    ) -> bool {
+        if !self.stop_engine_if(generation) {
+            return false;
+        }
+        log::warn!("Audio engine stopped: {reason:?}");
+        set_tray_state(app, TrayState::Red);
+        let _ = app.emit(DEVICE_DISCONNECTED_EVENT, ());
+        true
     }
 }
 
@@ -78,12 +187,14 @@ impl EngineHandle {
 // Device enumeration
 // ────────────────────────────────────────────────────────────────────────────
 
-#[tauri::command]
+// Enumeration walks every CoreAudio device; `async` runs it on the blocking
+// pool instead of the main thread.
+#[tauri::command(async)]
 pub fn list_input_devices() -> Result<Vec<AudioDevice>, String> {
     device_manager::list_input_devices()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_output_devices() -> Result<Vec<AudioDevice>, String> {
     device_manager::list_output_devices()
 }
@@ -101,15 +212,15 @@ pub async fn set_input_device<R: Runtime>(
 ) -> Result<bool, String> {
     device_manager::validate_device_uid(&uid, true)?;
 
+    // The selection is the user's intent and is kept even if the engine then
+    // fails to start: a later reconnect (sample-rate recovery, devices
+    // coming back) must retry this device, not the previous one.
     log::info!("Input device selected: {uid}");
-    *handle.input_uid.lock().unwrap() = Some(uid.clone());
-
-    // Persist to settings
     if let Err(e) = settings_mgr.update(|s| s.input_device_id = Some(uid.clone())) {
         log::warn!("Failed to persist input device to settings: {e}");
     }
 
-    try_start_engine(&app, &handle).await
+    try_start_engine(&app, &handle, Some(uid)).await
 }
 
 // NOTE: `set_output_device` was removed when the driver-routing migration
@@ -137,8 +248,7 @@ pub fn set_processing_enabled<R: Runtime>(
     }
 
     // Update tray icon based on processing + running state
-    let is_running = handle.engine.lock().unwrap().is_running();
-    let tray_state = if !is_running {
+    let tray_state = if !handle.is_running() {
         TrayState::Red
     } else if enabled {
         TrayState::Green
@@ -214,68 +324,59 @@ pub fn get_spectrum(handle: State<'_, EngineHandle>) -> SpectrumData {
 }
 
 // ────────────────────────────────────────────────────────────────────────────
-// Engine lifecycle (explicit)
+// Internal helper — start engine when an input device is selected
 // ────────────────────────────────────────────────────────────────────────────
 
-#[tauri::command]
-pub fn stop_engine<R: Runtime>(
-    app: AppHandle<R>,
-    handle: State<'_, EngineHandle>,
-) -> Result<(), String> {
-    log::info!("Stopping audio engine (explicit stop command)");
-    handle.engine.lock().unwrap().stop();
-    *handle.spectrum_reader.lock().unwrap() = None;
-    *handle.monitor.lock().unwrap() = None;
-    set_tray_state(&app, TrayState::Red);
-    Ok(())
+/// What `try_start_engine` should do before touching TCC or CoreAudio.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum StartGate<'a> {
+    /// The driver was installed or updated and the Mac has not rebooted.
+    BlockedForReboot,
+    /// No input device is selected yet.
+    NoInput,
+    /// Go ahead with this input.
+    Proceed(&'a str),
 }
 
-// ────────────────────────────────────────────────────────────────────────────
-// Internal helper — start engine when both devices are selected
-// ────────────────────────────────────────────────────────────────────────────
-
-/// Returns `true` (and emits the canonical INFO log line) when the audio
-/// engine must NOT start because the user has installed/updated the driver
-/// and not yet rebooted.
-///
-/// Pulled out of `try_start_engine` so the gate is unit-testable without a
-/// live `AppHandle` / CoreAudio. The single log line per blocked attempt is
-/// the contract asserted by code review.
-pub(crate) fn engine_start_blocked_for_reboot(state: &AudioEngineState) -> bool {
-    if state.is_reboot_pending() {
+/// Pure pre-start decision. Emits the canonical `engine_start_blocked` INFO
+/// line once per blocked attempt.
+pub(crate) fn start_gate(reboot_pending: bool, input_uid: Option<&str>) -> StartGate<'_> {
+    if reboot_pending {
         log::info!("engine_start_blocked: reboot_pending");
-        true
-    } else {
-        false
+        return StartGate::BlockedForReboot;
+    }
+    match input_uid {
+        Some(uid) => StartGate::Proceed(uid),
+        None => StartGate::NoInput,
     }
 }
 
+/// Start (or restart) the engine on `input_uid` → the Klaar driver.
+///
+/// `Ok(true)` when the engine is running afterwards, `Ok(false)` when it was
+/// deliberately not started (no input selected, reboot pending), `Err` when
+/// the start was attempted and failed.
 pub(crate) async fn try_start_engine<R: Runtime>(
     app: &AppHandle<R>,
     handle: &EngineHandle,
+    input_uid: Option<String>,
 ) -> Result<bool, String> {
-    // Reboot-pending gate — short-circuit BEFORE the input-device / TCC /
-    // CoreAudio work. Returning `Ok(false)` matches the "engine not started yet"
-    // signal callers already handle (e.g. when no input is selected), so no
-    // call-site changes are required.
-    if engine_start_blocked_for_reboot(&handle.state) {
-        return Ok(false);
-    }
-
-    let input_uid = handle.input_uid.lock().unwrap().clone();
-
-    let Some(in_uid) = input_uid else {
-        log::debug!("try_start_engine: waiting for input device to be selected");
-        return Ok(false);
+    let in_uid = match start_gate(handle.state.is_reboot_pending(), input_uid.as_deref()) {
+        StartGate::BlockedForReboot => return Ok(false),
+        StartGate::NoInput => {
+            log::debug!("try_start_engine: waiting for input device to be selected");
+            return Ok(false);
+        }
+        StartGate::Proceed(uid) => uid.to_string(),
     };
 
     // Proactive TCC microphone gate. Must run BEFORE any CoreAudio work —
     // on macOS 12+ an un-prompted app gets `AudioUnit.start()` → noErr and
     // a callback full of zeros.
     //
-    // On Deny we return early without mutating `output_uid` or touching
-    // CoreAudio, so a future grant (via System Settings → focus-hook retry)
-    // can re-enter this function with the same `input_uid`.
+    // On Deny we return early without touching CoreAudio, so a future grant
+    // (via System Settings → focus-hook retry) can re-enter this function
+    // with the same input.
     // The `on_prompt_resolved` callback restores focus to the Klaar window
     // after the macOS TCC prompt closes — without it, focus returns to
     // whichever app was previously frontmost and the config window slips
@@ -287,29 +388,45 @@ pub(crate) async fn try_start_engine<R: Runtime>(
     .await?;
 
     // Output is hard-routed to the Klaar virtual driver — no user selection.
-    let out_uid = crate::commands::driver::KLAAR_DRIVER_UID.to_string();
-    *handle.output_uid.lock().unwrap() = Some(out_uid.clone());
+    let out_uid = crate::commands::driver::KLAAR_DRIVER_UID;
 
     // Resolve device IDs before starting (needed for monitor).
     let input_id = device_manager::get_device_id_by_uid(&in_uid)?;
-    let output_id = device_manager::get_device_id_by_uid(&out_uid)
+    let output_id = device_manager::get_device_id_by_uid(out_uid)
         .map_err(|_| "driver_missing".to_string())?;
 
     log::info!("Starting audio engine: input={in_uid}, output={out_uid}");
 
-    // Start engine
-    {
-        let mut engine = handle.engine.lock().unwrap();
-        let spectrum_reader = engine.start(&in_uid, &out_uid).inspect_err(|e| {
-            log::error!("Engine start failed: {e}");
-            // On engine start failure, tray goes red
-            set_tray_state(app, TrayState::Red);
-        })?;
-        // Store the spectrum reader for IPC access
-        *handle.spectrum_reader.lock().unwrap() = Some(spectrum_reader);
+    // Everything under the engine lock is CoreAudio or bookkeeping; the tray
+    // is only touched after the guard is dropped.
+    let started = {
+        let mut engine = handle.engine.lock().unwrap_or_else(|e| e.into_inner());
+        match engine.start(&in_uid, out_uid) {
+            Ok(spectrum_reader) => {
+                let generation = handle.mark_started_locked(spectrum_reader);
+                let app_for_monitor = app.clone();
+                let monitor = DeviceMonitor::start(input_id, output_id, move || {
+                    let handle = app_for_monitor.state::<EngineHandle>();
+                    handle.stop(&app_for_monitor, Some(generation), StopReason::DeviceDied);
+                });
+                *handle.monitor.lock().unwrap_or_else(|e| e.into_inner()) = Some(monitor);
+                Ok(())
+            }
+            Err(e) => {
+                // `start` stops any previous run before trying, so the old
+                // run's reader and monitor are stale either way.
+                handle.clear_run_locked();
+                Err(e)
+            }
+        }
+    };
+
+    if let Err(e) = started {
+        log::error!("Engine start failed: {e}");
+        set_tray_state(app, TrayState::Red);
+        return Err(e);
     }
 
-    // Update tray based on processing_enabled
     let processing = handle.state.processing_enabled.load(Ordering::Relaxed);
     set_tray_state(
         app,
@@ -320,33 +437,7 @@ pub(crate) async fn try_start_engine<R: Runtime>(
         },
     );
 
-    // Start device monitor
-    let app_clone = app.clone();
-    let state_clone = handle.state.clone();
-
-    // We need to stop the engine from the monitor callback. Since EngineHandle isn't
-    // Clone, we capture the relevant pieces instead of the whole handle.
-    let monitor = DeviceMonitor::start(input_id, output_id, move || {
-        log::warn!("Device disconnected — stopping engine");
-        // Reset meters to silence
-        state_clone.set_input_peak(-96.0);
-        state_clone.set_output_peak(-96.0);
-
-        // Emit event to frontend
-        let _ = app_clone.emit("audio://device-disconnected", ());
-
-        // Set tray to red
-        set_tray_state(&app_clone, TrayState::Red);
-
-        // NOTE: We can't lock the engine mutex here without risking deadlock
-        // since the monitor thread holds no other locks. The engine will stop
-        // naturally — CoreAudio will error on the next callback cycle and
-        // the UI will call stop_engine() on receiving the event.
-    });
-
-    *handle.monitor.lock().unwrap() = Some(monitor);
-
-    Ok(true) // engine started successfully
+    Ok(true)
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -444,32 +535,83 @@ mod tests {
         );
     }
 
-    /// Engine-start gate: when `reboot_pending` is set, the helper returns
-    /// `true` so `try_start_engine` short-circuits before any CoreAudio /
-    /// TCC / device-resolution work. Toggle round-trips through
-    /// `AudioEngineState::set_reboot_pending` so we also exercise the
-    /// atomic helpers.
     #[test]
-    fn engine_start_blocked_for_reboot_tracks_atomic() {
-        let state = AudioEngineState::new();
-        assert!(
-            !engine_start_blocked_for_reboot(&state),
-            "fresh state must not block engine start"
-        );
+    fn start_gate_blocks_on_reboot_pending_before_anything_else() {
+        assert_eq!(start_gate(true, Some("mic")), StartGate::BlockedForReboot);
+        assert_eq!(start_gate(true, None), StartGate::BlockedForReboot);
+    }
 
-        state.set_reboot_pending(true);
-        assert!(
-            engine_start_blocked_for_reboot(&state),
-            "reboot_pending=true must block engine start"
-        );
-        assert!(state.is_reboot_pending());
+    #[test]
+    fn start_gate_waits_for_an_input() {
+        assert_eq!(start_gate(false, None), StartGate::NoInput);
+        assert_eq!(start_gate(false, Some("mic")), StartGate::Proceed("mic"));
+    }
 
-        state.set_reboot_pending(false);
+    fn handle() -> EngineHandle {
+        EngineHandle::new(Arc::new(AudioEngineState::new()), Arc::new(DspParams::new()))
+    }
+
+    #[test]
+    fn stopping_a_stopped_engine_is_a_no_op() {
+        let h = handle();
+        assert!(!h.is_running());
+        assert!(h.running_snapshot().is_none());
+        assert!(!h.stop_engine_if(None));
+        assert!(!h.stop_engine_if(Some(0)));
+    }
+
+    #[test]
+    fn clearing_a_run_drops_reader_and_running_flag() {
+        let h = handle();
+        let (_writer, reader) = crate::dsp::spectrum::create_spectrum_pair(48_000);
+        let generation = {
+            let _engine = h.engine.lock().unwrap();
+            h.mark_started_locked(reader)
+        };
+        assert_eq!(generation, 1);
+        assert!(h.is_running());
+        assert!(h.spectrum_reader.lock().unwrap().is_some());
+        {
+            let _engine = h.engine.lock().unwrap();
+            h.clear_run_locked();
+        }
+        assert!(!h.is_running());
+        assert!(h.spectrum_reader.lock().unwrap().is_none());
+        assert!(h.monitor.lock().unwrap().is_none());
+    }
+
+    fn mark_started(h: &EngineHandle) -> u64 {
+        let (_writer, reader) = crate::dsp::spectrum::create_spectrum_pair(48_000);
+        let _engine = h.engine.lock().unwrap();
+        h.mark_started_locked(reader)
+    }
+
+    #[test]
+    fn stop_for_a_superseded_run_leaves_the_new_run_alone() {
+        let h = handle();
+        let first = mark_started(&h);
+        let second = mark_started(&h);
+        assert!(second > first);
+
         assert!(
-            !engine_start_blocked_for_reboot(&state),
-            "clearing reboot_pending must unblock engine start"
+            !h.stop_engine_if(Some(first)),
+            "an observer of the first run must not stop the second"
         );
-        assert!(!state.is_reboot_pending());
+        assert!(h.is_running());
+        assert!(h.spectrum_reader.lock().unwrap().is_some());
+
+        assert!(h.stop_engine_if(Some(second)));
+        assert!(!h.is_running());
+        assert!(h.spectrum_reader.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn unconditional_stop_clears_the_spectrum_reader() {
+        let h = handle();
+        mark_started(&h);
+        assert!(h.stop_engine_if(None));
+        assert!(h.spectrum_reader.lock().unwrap().is_none());
+        assert!(!h.stop_engine_if(None), "second stop is a no-op");
     }
 
     /// Verify that snake_case "makeup_gain" is rejected — callers must use camelCase.
@@ -697,8 +839,73 @@ pub fn frontend_ready<R: Runtime>(
 // Session restore
 // ────────────────────────────────────────────────────────────────────────────
 
+/// Where the saved input device stands at restore time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SavedInput {
+    NotSet,
+    Available(String),
+    /// Saved but not enumerated right now — typically a USB/Bluetooth mic
+    /// that has not appeared yet when Klaar autostarts at login.
+    Unavailable(String),
+}
+
+pub(crate) fn classify_saved_input(
+    saved: Option<&str>,
+    is_available: impl FnOnce(&str) -> bool,
+) -> SavedInput {
+    match saved {
+        None => SavedInput::NotSet,
+        Some(uid) if is_available(uid) => SavedInput::Available(uid.to_string()),
+        Some(uid) => SavedInput::Unavailable(uid.to_string()),
+    }
+}
+
+/// Prefix the frontend matches to recognise an engine-start failure among
+/// the restore warnings.
+const ENGINE_START_FAILED_PREFIX: &str = "Failed to start audio engine: ";
+
+/// Pure assembly of the `restore_session` answer.
+///
+/// `start` is `None` when no start was attempted (no usable saved input),
+/// otherwise the result of `try_start_engine`. `settings` must be read after
+/// every restore-time settings mutation.
+pub(crate) fn finish_restore(
+    settings: AppSettings,
+    loaded_profile_params: Option<AllDspParams>,
+    mut warnings: Vec<String>,
+    saved_input: &SavedInput,
+    start: Option<Result<bool, String>>,
+) -> RestoreSessionResult {
+    let input_device_missing = matches!(saved_input, SavedInput::Unavailable(_));
+    if let SavedInput::Unavailable(uid) = saved_input {
+        warnings.push(format!(
+            "Saved input device '{uid}' is not connected; it will be used when it reappears"
+        ));
+    }
+    let engine_started = match start {
+        Some(Ok(started)) => started,
+        Some(Err(e)) => {
+            warnings.push(format!("{ENGINE_START_FAILED_PREFIX}{e}"));
+            false
+        }
+        None => false,
+    };
+    RestoreSessionResult {
+        settings,
+        loaded_profile_params,
+        warnings,
+        engine_started,
+        input_device_missing,
+    }
+}
+
 /// Called by the frontend on startup to restore the previous session state.
-/// Returns the settings and optionally the loaded profile params.
+/// Returns the settings as they stand after restore, the loaded profile
+/// params, and whether the engine is actually running.
+///
+/// A saved input that is not enumerated yet is kept in settings rather than
+/// erased: at login a USB/Bluetooth mic often appears seconds after Klaar,
+/// and the frontend's devices-changed auto-reconnect picks it up then.
 #[tauri::command]
 pub async fn restore_session<R: Runtime>(
     app: AppHandle<R>,
@@ -708,42 +915,30 @@ pub async fn restore_session<R: Runtime>(
 ) -> Result<RestoreSessionResult, String> {
     log::info!("Restoring session...");
     let settings = settings_mgr.get();
-    let mut result = RestoreSessionResult {
-        settings: settings.clone(),
-        loaded_profile_params: None,
-        warnings: Vec::new(),
-    };
+    let mut warnings = Vec::new();
 
-    // 1. Select input device (if saved)
-    if let Some(ref uid) = settings.input_device_id {
-        match crate::device_manager::validate_device_uid(uid, true) {
-            Ok(_) => {
-                *handle.input_uid.lock().unwrap() = Some(uid.clone());
-            }
-            Err(_) => {
-                result.warnings.push(format!("Saved input device '{}' not found, using default", uid));
-                settings_mgr.update(|s| s.input_device_id = None).ok();
-            }
-        }
-    }
+    // 1. Saved input device.
+    let saved_input = classify_saved_input(settings.input_device_id.as_deref(), |uid| {
+        device_manager::validate_device_uid(uid, true).is_ok()
+    });
 
     // 2. Output device is hard-routed to the Klaar virtual driver —
     // the persisted `output_device_id` from previous builds is ignored.
-    // `try_start_engine` resolves the UID at start time.
     if settings.output_device_id.is_some() {
         settings_mgr.update(|s| s.output_device_id = None).ok();
     }
 
     // 3. Load active profile (if set)
+    let mut loaded_profile_params = None;
     if let Some(ref profile_id) = settings.active_profile_id {
         match profile_mgr.lock().map_err(|e| format!("Lock poisoned: {e}"))?.load(profile_id) {
             Ok(profile) => {
                 let params = profile.dsp_params();
                 handle.dsp_params.set_all_params(&params);
-                result.loaded_profile_params = Some(params);
+                loaded_profile_params = Some(params);
             }
             Err(_) => {
-                result.warnings.push(format!("Saved profile '{}' not found, using defaults", profile_id));
+                warnings.push(format!("Saved profile '{}' not found, using defaults", profile_id));
                 settings_mgr.update(|s| s.active_profile_id = None).ok();
             }
         }
@@ -752,18 +947,26 @@ pub async fn restore_session<R: Runtime>(
     // 4. Restore processing state
     handle.state.processing_enabled.store(settings.processing_enabled, Ordering::Relaxed);
 
-    // 5. Try to start the engine if both devices are set.
-    //    A persistent mic-permission denial surfaces as a structured warning
-    //    so the frontend's existing `parseEngineError` can recognise it and
-    //    set `engineError` to `microphone_permission_denied_persistent`.
-    if let Err(e) = try_start_engine(&app, &handle).await {
-        result.warnings.push(format!("Failed to start audio engine: {}", e));
-    }
+    // 5. Start the engine when the saved input is there. A persistent
+    //    mic-permission denial surfaces as a structured warning so the
+    //    frontend can recognise it and show the Privacy Settings banner.
+    let start = match &saved_input {
+        SavedInput::Available(uid) => {
+            Some(try_start_engine(&app, &handle, Some(uid.clone())).await)
+        }
+        SavedInput::NotSet | SavedInput::Unavailable(_) => None,
+    };
 
+    let result = finish_restore(
+        settings_mgr.get(),
+        loaded_profile_params,
+        warnings,
+        &saved_input,
+        start,
+    );
     for warning in &result.warnings {
         log::warn!("Session restore: {}", warning);
     }
-
     Ok(result)
 }
 
@@ -773,6 +976,104 @@ pub struct RestoreSessionResult {
     pub settings: AppSettings,
     pub loaded_profile_params: Option<AllDspParams>,
     pub warnings: Vec<String>,
+    /// Whether the engine is running when restore returns.
+    pub engine_started: bool,
+    /// The saved input device is set but not currently connected.
+    pub input_device_missing: bool,
+}
+
+#[cfg(test)]
+mod restore_tests {
+    use super::*;
+
+    fn settings_with_input(uid: Option<&str>) -> AppSettings {
+        AppSettings {
+            input_device_id: uid.map(str::to_string),
+            ..AppSettings::default()
+        }
+    }
+
+    #[test]
+    fn classify_saved_input_covers_all_cases() {
+        assert_eq!(classify_saved_input(None, |_| unreachable!()), SavedInput::NotSet);
+        assert_eq!(
+            classify_saved_input(Some("mic"), |_| true),
+            SavedInput::Available("mic".into())
+        );
+        assert_eq!(
+            classify_saved_input(Some("mic"), |_| false),
+            SavedInput::Unavailable("mic".into())
+        );
+    }
+
+    #[test]
+    fn started_engine_reports_started() {
+        let saved = SavedInput::Available("mic".into());
+        let r = finish_restore(settings_with_input(Some("mic")), None, vec![], &saved, Some(Ok(true)));
+        assert!(r.engine_started);
+        assert!(!r.input_device_missing);
+        assert!(r.warnings.is_empty());
+    }
+
+    #[test]
+    fn deliberately_not_started_is_not_reported_as_started() {
+        // try_start_engine returns Ok(false) when a reboot is pending.
+        let saved = SavedInput::Available("mic".into());
+        let r = finish_restore(settings_with_input(Some("mic")), None, vec![], &saved, Some(Ok(false)));
+        assert!(!r.engine_started);
+        assert!(r.warnings.is_empty());
+    }
+
+    #[test]
+    fn failed_start_is_a_prefixed_warning() {
+        let saved = SavedInput::Available("mic".into());
+        let r = finish_restore(
+            settings_with_input(Some("mic")),
+            None,
+            vec![],
+            &saved,
+            Some(Err("sample_rate_mismatch: 44100 vs 48000".into())),
+        );
+        assert!(!r.engine_started);
+        assert_eq!(
+            r.warnings,
+            vec!["Failed to start audio engine: sample_rate_mismatch: 44100 vs 48000".to_string()]
+        );
+    }
+
+    #[test]
+    fn missing_saved_input_is_kept_and_flagged() {
+        let saved = SavedInput::Unavailable("usb-mic".into());
+        let r = finish_restore(settings_with_input(Some("usb-mic")), None, vec![], &saved, None);
+        assert!(!r.engine_started);
+        assert!(r.input_device_missing);
+        assert_eq!(r.settings.input_device_id.as_deref(), Some("usb-mic"));
+        assert_eq!(r.warnings.len(), 1);
+        assert!(r.warnings[0].contains("usb-mic"));
+        assert!(!r.warnings[0].starts_with(ENGINE_START_FAILED_PREFIX));
+    }
+
+    #[test]
+    fn earlier_warnings_are_kept_in_order() {
+        let r = finish_restore(
+            settings_with_input(None),
+            None,
+            vec!["profile warning".into()],
+            &SavedInput::NotSet,
+            None,
+        );
+        assert_eq!(r.warnings, vec!["profile warning".to_string()]);
+        assert!(!r.engine_started);
+        assert!(!r.input_device_missing);
+    }
+
+    #[test]
+    fn result_serialises_with_camel_case_flags() {
+        let r = finish_restore(settings_with_input(None), None, vec![], &SavedInput::NotSet, None);
+        let json = serde_json::to_value(&r).unwrap();
+        assert_eq!(json["engineStarted"], false);
+        assert_eq!(json["inputDeviceMissing"], false);
+    }
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -786,7 +1087,7 @@ pub fn start_recording(
     recording_mgr: State<'_, Mutex<RecordingManager>>,
 ) -> Result<(), String> {
     // Verify engine is running
-    if !handle.engine.lock().map_err(|e| format!("Lock poisoned: {e}"))?.is_running() {
+    if !handle.is_running() {
         return Err("Engine is not running — cannot record".to_string());
     }
 
@@ -804,7 +1105,8 @@ pub fn start_recording(
     Ok(())
 }
 
-#[tauri::command]
+// Writes the WAV file: `async` keeps the disk I/O off the main thread.
+#[tauri::command(async)]
 pub fn stop_recording(
     handle: State<'_, EngineHandle>,
     recording_mgr: State<'_, Mutex<RecordingManager>>,
@@ -819,7 +1121,8 @@ pub fn stop_recording(
     mgr.stop_recording()
 }
 
-#[tauri::command]
+// Reads and decodes the WAV file: `async` keeps it off the main thread.
+#[tauri::command(async)]
 pub fn play_recording(
     recording_id: String,
     output_device_uid: String,

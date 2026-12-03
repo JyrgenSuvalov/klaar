@@ -465,8 +465,9 @@ fn privacy_microphone_url() -> &'static str {
 /// by the persistent-denied banner's **Open Privacy Settings** button.
 ///
 /// Uses `/usr/bin/open` (same pattern as other macOS helpers in this module).
-/// No admin prompt; no `coreaudiod` restart.
-#[tauri::command]
+/// No admin prompt; no `coreaudiod` restart. `async` runs it on the blocking
+/// pool: waiting for `open` must not stall the main thread.
+#[tauri::command(async)]
 pub fn open_privacy_microphone_settings() -> Result<(), String> {
     let url = privacy_microphone_url();
     let status = Command::new("open")

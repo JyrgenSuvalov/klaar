@@ -16,24 +16,21 @@
 //!
 //! 1. **CoreAudio property-listener thread** — runs the C-compatible
 //!    `property_listener_callback` whenever any registered device's nominal
-//!    SR changes. The callback is **strictly real-time-safe**: it does
-//!    nothing but `AtomicU64::store` (the monotonic millisecond timestamp
-//!    of the most recent fire) and `Thread::unpark` (lock-free, signal-safe
-//!    on all supported platforms). No allocation, no mutex, no logging,
-//!    no Tauri call.
-//! 2. **Worker thread** — owned by the listener; sleeps via `park_timeout`
-//!    until 150 ms have elapsed since the most recent callback fire, then
-//!    invokes the user-supplied `on_change` closure exactly once per quiet
-//!    period. This is the debounce coalescer (decision D3 in the change
-//!    design).
-//! 3. **Tauri / main thread** — calls `sync(&[AudioDeviceID])` on
-//!    enumeration changes (startup + inside the existing `DeviceChangeListener`
-//!    callback) to register/unregister per-device listeners. This thread also
-//!    owns the closure executed when the worker fires.
+//!    SR changes. The callback only calls `Signal::notify` (an atomic store
+//!    and a `Thread::unpark`): no allocation, no mutex, no logging, no
+//!    Tauri call.
+//! 2. **Worker thread** — a [`DebouncedWorker`] owned by the listener; it
+//!    invokes the user-supplied `on_change` closure once 150 ms have passed
+//!    without another fire. This is the debounce coalescer (decision D3 in
+//!    the change design).
+//! 3. **Caller of `sync`** — startup and the `DeviceChangeListener` worker
+//!    call `sync(&[AudioDeviceID])` on enumeration changes to
+//!    register/unregister per-device listeners.
 //!
-//! On `Drop`, every active listener is unregistered from CoreAudio, the
-//! worker thread is signalled to exit and joined, and the boxed callback
-//! data is reclaimed.
+//! The client data CoreAudio passes to the callback is a pointer into the
+//! worker's `Arc<Signal>`. On `Drop`, every registration is removed from
+//! CoreAudio first; only then is the `DebouncedWorker` (and with it the
+//! `Signal`) stopped and joined, so no callback can see a freed `Signal`.
 
 use coreaudio::sys::{
     kAudioDevicePropertyNominalSampleRate,
@@ -47,10 +44,10 @@ use coreaudio::sys::{
 };
 use std::collections::HashSet;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::thread::{self, JoinHandle, Thread};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use crate::debounced_worker::{DebouncedWorker, Signal};
 
 /// Debounce window for SR-change bursts (decision D3).
 const DEBOUNCE_MS: u64 = 150;
@@ -100,51 +97,15 @@ fn sample_rate_property_address() -> AudioObjectPropertyAddress {
 }
 
 // ────────────────────────────────────────────────────────────────────────────
-// Callback data
-// ────────────────────────────────────────────────────────────────────────────
-
-/// Shared state between the CoreAudio callback and the worker thread.
-///
-/// Held behind an `Arc` and pointed to (via `Arc::as_ptr`) by every
-/// per-device listener registration. The pointer is reclaimed on drop after
-/// every listener has been unregistered.
-struct CallbackData {
-    /// Monotonic milliseconds since `epoch` at which the most recent callback
-    /// fire occurred. Zero = no fire pending. Updated by the CoreAudio
-    /// callback (atomic store only); cleared by the worker thread after it
-    /// runs the user closure.
-    last_fire_ms: AtomicU64,
-    /// Worker thread handle, set once at construction. The CoreAudio callback
-    /// uses this to `unpark` the worker after stamping `last_fire_ms`.
-    worker: OnceLock<Thread>,
-    /// Reference instant for `last_fire_ms`. Captured at construction and
-    /// never mutated thereafter.
-    epoch: Instant,
-}
-
-impl CallbackData {
-    fn now_ms(&self) -> u64 {
-        // Saturating cast — `as u64` from a u128 truncates, but we cap the
-        // duration to u64::MAX milliseconds (≈ 584 million years).
-        let elapsed = self.epoch.elapsed().as_millis();
-        if elapsed > u64::MAX as u128 {
-            u64::MAX
-        } else {
-            elapsed as u64
-        }
-    }
-}
-
-// ────────────────────────────────────────────────────────────────────────────
 // Real-time-safe C callback
 // ────────────────────────────────────────────────────────────────────────────
 
 /// Invoked by CoreAudio on its internal property-listener thread whenever the
 /// nominal sample rate of a registered device changes.
 ///
-/// **Real-time discipline**: this function performs only an atomic store and
-/// a `Thread::unpark`. No allocations, locks, syscalls beyond the atomic
-/// fence, logging, or Tauri calls.
+/// **Real-time discipline**: this function only calls [`Signal::notify`]
+/// (an atomic store and a `Thread::unpark`). No allocations, locks,
+/// logging, or Tauri calls.
 extern "C" fn property_listener_callback(
     _in_object_id: AudioObjectID,
     _in_number_addresses: u32,
@@ -154,16 +115,12 @@ extern "C" fn property_listener_callback(
     if in_client_data.is_null() {
         return 0;
     }
-    // SAFETY: in_client_data is a `*const CallbackData` obtained via
-    // `Arc::as_ptr` while the owning `DeviceFormatListener` is alive. The
-    // listener guarantees every CoreAudio registration is removed before the
-    // Arc is dropped, so the pointee is always valid here.
-    let data = unsafe { &*(in_client_data as *const CallbackData) };
-    let now = data.now_ms().max(1); // 0 is reserved for "no pending fire"
-    data.last_fire_ms.store(now, Ordering::Release);
-    if let Some(worker) = data.worker.get() {
-        worker.unpark();
-    }
+    // SAFETY: in_client_data is a `*const Signal` obtained via `Arc::as_ptr`
+    // while the owning `DeviceFormatListener` is alive. The listener removes
+    // every CoreAudio registration before its worker (and the Arc) is
+    // dropped, so the pointee is always valid here.
+    let signal = unsafe { &*(in_client_data as *const Signal) };
+    signal.notify();
     0 // noErr
 }
 
@@ -178,25 +135,20 @@ extern "C" fn property_listener_callback(
 /// listeners for new devices and unregister for absent ones. On `Drop` every
 /// registration is removed and the worker thread is joined.
 pub struct DeviceFormatListener {
-    /// Boxed shared state. Held in an `Arc` so the worker thread can reach
-    /// it; the CoreAudio callback uses `Arc::as_ptr(&data)` (raw, no refcount
-    /// bump). Drop order in `Drop` guarantees no dangling pointer.
-    data: Arc<CallbackData>,
+    /// Debounce worker. Its `Signal` is the CoreAudio client data. Dropped
+    /// (and joined) after `Drop::drop` has unregistered every listener.
+    worker: DebouncedWorker,
     /// Devices we currently have a listener registered on.
     registered: Mutex<HashSet<AudioObjectID>>,
-    /// Worker thread join handle. Taken in `Drop`.
-    worker_join: Mutex<Option<JoinHandle<()>>>,
-    /// Set true on drop to wake the worker so it can exit its loop.
-    shutdown: Arc<AtomicBool>,
     /// Hooks used to register/unregister listeners. Always the real
     /// CoreAudio symbols at runtime; injectable in `#[cfg(test)]`.
     register_fn: RegisterFn,
     unregister_fn: UnregisterFn,
 }
 
-// SAFETY: the only !Send / !Sync field would be the raw pointer used by
-// CoreAudio, which we manage via Arc + careful drop ordering. All fields
-// here are Send + Sync on their own.
+// SAFETY: the only !Send / !Sync use is the raw client-data pointer handed
+// to CoreAudio, which points into the worker's `Arc<Signal>` and is managed
+// via careful drop ordering. All fields are Send + Sync on their own.
 unsafe impl Send for DeviceFormatListener {}
 unsafe impl Sync for DeviceFormatListener {}
 
@@ -222,36 +174,21 @@ impl DeviceFormatListener {
     where
         F: Fn() + Send + Sync + 'static,
     {
-        let data = Arc::new(CallbackData {
-            last_fire_ms: AtomicU64::new(0),
-            worker: OnceLock::new(),
-            epoch: Instant::now(),
-        });
-        let shutdown = Arc::new(AtomicBool::new(false));
-
-        let data_w = data.clone();
-        let shutdown_w = shutdown.clone();
-        let on_change_box: Box<dyn Fn() + Send + Sync> = Box::new(on_change);
-
-        let join = thread::Builder::new()
-            .name("device-format-listener".to_string())
-            .spawn(move || {
-                worker_loop(data_w, shutdown_w, on_change_box);
-            })
-            .map_err(|e| format!("spawn device-format-listener worker: {e}"))?;
-
-        // Publish the worker thread handle so the CoreAudio callback can
-        // unpark us. `OnceLock::set` returns Err on second-set; ignore.
-        let _ = data.worker.set(join.thread().clone());
-
+        let worker = DebouncedWorker::spawn(
+            "device-format-listener",
+            Duration::from_millis(DEBOUNCE_MS),
+            on_change,
+        )?;
         Ok(Self {
-            data,
+            worker,
             registered: Mutex::new(HashSet::new()),
-            worker_join: Mutex::new(Some(join)),
-            shutdown,
             register_fn,
             unregister_fn,
         })
+    }
+
+    fn client_data(&self) -> *mut c_void {
+        Arc::as_ptr(self.worker.signal()) as *mut c_void
     }
 
     /// Reconcile the registered listener set against `devices`:
@@ -268,14 +205,12 @@ impl DeviceFormatListener {
         let new_set: HashSet<AudioObjectID> = devices.iter().copied().collect();
         let mut current = self.registered.lock().expect("registered lock poisoned");
 
-        // Compute deltas without allocating intermediates beyond the diff
-        // sets themselves (this is on the Tauri main thread, not RT).
         let to_add: Vec<AudioObjectID> =
             new_set.difference(&current).copied().collect();
         let to_remove: Vec<AudioObjectID> =
             current.difference(&new_set).copied().collect();
 
-        let client_data = Arc::as_ptr(&self.data) as *mut c_void;
+        let client_data = self.client_data();
 
         for id in to_add {
             let status = (self.register_fn)(id, client_data);
@@ -327,8 +262,11 @@ impl DeviceFormatListener {
 
 impl Drop for DeviceFormatListener {
     fn drop(&mut self) {
-        // 1) Unregister every active CoreAudio listener.
-        let client_data = Arc::as_ptr(&self.data) as *mut c_void;
+        // Unregister every active CoreAudio listener. The `worker` field is
+        // dropped (stopped and joined) only after this returns, so no
+        // callback can reach a freed `Signal` and `on_change` cannot fire
+        // once the listener is gone.
+        let client_data = self.client_data();
         let registered: HashSet<AudioObjectID> = {
             let mut guard = self.registered.lock().expect("registered lock poisoned");
             std::mem::take(&mut *guard)
@@ -347,71 +285,6 @@ impl Drop for DeviceFormatListener {
             "DeviceFormatListener::drop: unregistered {} per-device listener(s)",
             count
         );
-
-        // 2) Signal the worker to exit and unpark it.
-        self.shutdown.store(true, Ordering::Release);
-        if let Some(t) = self.data.worker.get() {
-            t.unpark();
-        }
-
-        // 3) Join the worker so on_change cannot fire after Drop returns
-        //    (and so we know nothing is reading `data` once the Arc drops).
-        if let Some(join) = self
-            .worker_join
-            .lock()
-            .expect("worker_join lock poisoned")
-            .take()
-        {
-            if let Err(e) = join.join() {
-                log::warn!("DeviceFormatListener: worker join failed: {:?}", e);
-            }
-        }
-    }
-}
-
-// ────────────────────────────────────────────────────────────────────────────
-// Worker loop
-// ────────────────────────────────────────────────────────────────────────────
-
-fn worker_loop(
-    data: Arc<CallbackData>,
-    shutdown: Arc<AtomicBool>,
-    on_change: Box<dyn Fn() + Send + Sync>,
-) {
-    loop {
-        if shutdown.load(Ordering::Acquire) {
-            break;
-        }
-
-        let stamp = data.last_fire_ms.load(Ordering::Acquire);
-        if stamp == 0 {
-            // No pending fire — park indefinitely until callback unparks us
-            // or Drop signals shutdown.
-            thread::park();
-            continue;
-        }
-
-        let now = data.now_ms();
-        let elapsed = now.saturating_sub(stamp);
-        if elapsed >= DEBOUNCE_MS {
-            // Quiet period elapsed — clear the stamp and fire.
-            //
-            // Using compare_exchange ensures that if a fresh callback fires
-            // between our load and clear, we don't drop its event: if `stamp`
-            // changed, we leave the new value in place and re-loop to wait
-            // for *its* quiet period.
-            if data
-                .last_fire_ms
-                .compare_exchange(stamp, 0, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-            {
-                on_change();
-            }
-            // else: a newer fire raced in; loop and re-evaluate.
-        } else {
-            let remaining = DEBOUNCE_MS - elapsed;
-            thread::park_timeout(Duration::from_millis(remaining));
-        }
     }
 }
 
@@ -422,8 +295,9 @@ fn worker_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::AtomicUsize;
-    use std::time::Duration;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::thread;
+    use std::time::Instant;
 
     fn noop_register(_id: AudioObjectID, _data: *mut c_void) -> OSStatus {
         0
@@ -436,11 +310,7 @@ mod tests {
     /// through the OS: it stamps the timestamp and unparks the worker
     /// exactly the way the real C callback would.
     fn simulate_fire(listener: &DeviceFormatListener) {
-        let now = listener.data.now_ms().max(1);
-        listener.data.last_fire_ms.store(now, Ordering::Release);
-        if let Some(t) = listener.data.worker.get() {
-            t.unpark();
-        }
+        listener.worker.signal().notify();
     }
 
     /// Wait until `count` reaches `expected`, up to a generous deadline. A
