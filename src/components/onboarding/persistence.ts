@@ -1,12 +1,12 @@
 /**
  * Session-scoped persistence for terminal onboarding screens.
  *
- * Background: `OnboardingSurface` uses `useState(initialScreen)`
- * with no `key` prop, so a normal gate re-render cannot reset its inner state.
- * The only way the user lands back on `install-needed` after seeing
- * `install-failure` is a full React tree re-mount — i.e. a webview reload.
- * Persisting the failure screen in `sessionStorage` lets us rehydrate it on
- * the next mount so the user never silently loses an actionable error.
+ * Background: `OnboardingSurface` keeps its own screen while the gate's
+ * decision stays the same, so a gate re-evaluation doesn't take the user from
+ * `install-failure` back to `install-needed`. A full React tree re-mount —
+ * i.e. a webview reload — would. Persisting the failure screen in
+ * `sessionStorage` lets us rehydrate it on the next mount so the user never
+ * silently loses an actionable error.
  *
  * Only `install-failure` and `update-required` are persisted — the other
  * screens are recomputable from the gate's IPC checks and need not survive a

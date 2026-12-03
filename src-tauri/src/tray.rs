@@ -287,8 +287,8 @@ pub fn set_tray_state<R: Runtime>(app: &AppHandle<R>, base: TrayState) {
 
 /// Refresh the tray purely from current state (e.g. after `reboot_pending`
 /// flips). Recomputes from the last known "base" by inferring it from the
-/// engine running flag + processing_enabled. Public so the
-/// `set_reboot_pending` IPC can re-render without needing to know the
+/// engine running flag + processing_enabled. Public so the reboot-pending
+/// commands in `commands::system` can re-render without needing to know the
 /// caller's last base.
 pub fn refresh_tray_for_reboot_pending_change<R: Runtime>(app: &AppHandle<R>) {
     let Some(handle) = app.try_state::<EngineHandle>() else {

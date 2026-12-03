@@ -6,6 +6,8 @@ import { normalizeInstallError, type InstallError } from "./types";
 interface Props {
   onSuccess: () => void;
   onFailure: (err: InstallError) => void;
+  /** `true` just before `install_driver` is invoked, `false` once it resolves. */
+  onInstallingChange?: (installing: boolean) => void;
 }
 
 /**
@@ -37,7 +39,7 @@ const PROGRESS_BUCKETS: Array<{ thresholdMs: number; message: string }> = [
  * On success the parent transitions to `RebootRequiredDialog`. The driver
  * does not become an active CoreAudio device until the user reboots.
  */
-export function DriverInstallDialog({ onSuccess, onFailure }: Props) {
+export function DriverInstallDialog({ onSuccess, onFailure, onInstallingChange }: Props) {
   const [installing, setInstalling] = useState(false);
   const [progressBucket, setProgressBucket] = useState(0);
 
@@ -56,6 +58,7 @@ export function DriverInstallDialog({ onSuccess, onFailure }: Props) {
     if (installing) return;
     setProgressBucket(0);
     setInstalling(true);
+    onInstallingChange?.(true);
     try {
       await invoke("install_driver");
       onSuccess();
@@ -68,6 +71,7 @@ export function DriverInstallDialog({ onSuccess, onFailure }: Props) {
       onFailure(err);
     } finally {
       setInstalling(false);
+      onInstallingChange?.(false);
     }
   };
 

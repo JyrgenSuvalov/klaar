@@ -38,7 +38,6 @@ vi.mock("../RebootRequiredDialog", () => ({
 vi.mock("@/store/onboardingPersistedStore", () => ({
   setRebootPending: vi.fn().mockResolvedValue(undefined),
   getRebootPending: vi.fn().mockResolvedValue(false),
-  clearRebootPending: vi.fn().mockResolvedValue(undefined),
   getPendingPostInstallApps: vi.fn().mockResolvedValue(false),
   setPendingPostInstallApps: vi.fn().mockResolvedValue(undefined),
   clearPendingPostInstallApps: vi.fn().mockResolvedValue(undefined),
@@ -95,7 +94,7 @@ describe("OnboardingSurface — persistence wiring", () => {
   it("does NOT persist when initial screen is install-needed", () => {
     render(
       <OnboardingSurface
-        initialScreen={{ kind: "install-needed" }}
+        gateScreen={{ kind: "install-needed" }}
         onDismiss={() => {}}
       />,
     );
@@ -106,7 +105,7 @@ describe("OnboardingSurface — persistence wiring", () => {
   it("persists install-failure when transitioning into it", () => {
     render(
       <OnboardingSurface
-        initialScreen={{ kind: "install-needed" }}
+        gateScreen={{ kind: "install-needed" }}
         onDismiss={() => {}}
       />,
     );
@@ -120,7 +119,7 @@ describe("OnboardingSurface — persistence wiring", () => {
   it("clears persistence on Try Again", () => {
     render(
       <OnboardingSurface
-        initialScreen={{ kind: "install-needed" }}
+        gateScreen={{ kind: "install-needed" }}
         onDismiss={() => {}}
       />,
     );
@@ -135,7 +134,7 @@ describe("OnboardingSurface — persistence wiring", () => {
     // NOT post-install-apps. The session-scoped failure entry must still clear.
     render(
       <OnboardingSurface
-        initialScreen={{ kind: "install-needed" }}
+        gateScreen={{ kind: "install-needed" }}
         onDismiss={() => {}}
       />,
     );
@@ -151,7 +150,7 @@ describe("OnboardingSurface — persistence wiring", () => {
   it("persists update-required when initialised on it", () => {
     render(
       <OnboardingSurface
-        initialScreen={{ kind: "update-required" }}
+        gateScreen={{ kind: "update-required" }}
         onDismiss={() => {}}
         installedVersion="0.9.0"
         minVersion="1.0.0"
@@ -179,7 +178,7 @@ describe("OnboardingSurface — persistence wiring", () => {
       );
       const onDismiss = vi.fn();
       render(
-        <OnboardingSurface initialScreen={{ kind: "load-pending" }} onDismiss={onDismiss} />,
+        <OnboardingSurface gateScreen={{ kind: "load-pending" }} onDismiss={onDismiss} />,
       );
       expect(sessionStorage.getItem(STORAGE_KEY_ACTIVE_SCREEN)).not.toBeNull();
 

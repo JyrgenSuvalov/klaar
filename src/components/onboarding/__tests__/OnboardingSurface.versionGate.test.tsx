@@ -1,8 +1,8 @@
 /**
  * Driver update flows through `OnboardingSurface` with the real dialogs and
  * onboarding store, against `fakeBackend`. What matters is the screen the
- * user ends up on and what was written to `onboarding-state.json`: a
- * successful update must leave a pending reboot and never the first-install
+ * user ends up on and what the backend was left holding: a successful update
+ * must mark a pending reboot and never write the first-install
  * conferencing-apps flag; a failed or cancelled one must leave nothing.
  */
 
@@ -18,7 +18,6 @@ import { installFakeBackend, settle, type FakeBackend } from "./fakeBackend";
 
 const REBOOT = "Klaar driver installed";
 const FAILURE = "Something went wrong installing the driver";
-const PENDING_REBOOT = { rebootPending: { value: true, bootTimestamp: 1_000 } };
 const COPY_FAILED = { kind: "CopyFailed", message: "disk full" };
 
 let fake: FakeBackend;
@@ -28,10 +27,22 @@ beforeEach(() => {
   fake = installFakeBackend({ installedVersion: "0.9.0", bundledVersion: "1.0.1" });
 });
 
+/** A reboot was marked pending and nothing else was written. */
+function expectRebootOnly() {
+  expect(fake.rebootPending).toBe(true);
+  expect(fake.onboardingFile).toBeNull();
+}
+
+/** Nothing was recorded. */
+function expectNothing() {
+  expect(fake.rebootPending).toBe(false);
+  expect(fake.onboardingFile).toBeNull();
+}
+
 function renderRequired() {
   render(
     <OnboardingSurface
-      initialScreen={{ kind: "update-required" }}
+      gateScreen={{ kind: "update-required" }}
       onDismiss={() => {}}
       installedVersion="0.9.0"
       minVersion="1.0.0"
@@ -42,7 +53,7 @@ function renderRequired() {
 function renderOptional(onDismiss = vi.fn()) {
   render(
     <OnboardingSurface
-      initialScreen={{ kind: "update-available" }}
+      gateScreen={{ kind: "update-available" }}
       onDismiss={onDismiss}
       installedVersion="1.0.0"
       minVersion="1.0.0"
@@ -63,8 +74,7 @@ describe("required driver update", () => {
     await clickUpdate();
 
     expect(screen.getByRole("heading", { name: REBOOT })).toBeDefined();
-    expect(fake.onboardingFile).toEqual(PENDING_REBOOT);
-    expect(fake.engineRebootPending).toBe(true);
+    expectRebootOnly();
   });
 
   it("a copy failure shows the failure screen and records no reboot", async () => {
@@ -73,7 +83,7 @@ describe("required driver update", () => {
     await clickUpdate();
 
     expect(screen.getByRole("heading", { name: FAILURE })).toBeDefined();
-    expect(fake.onboardingFile).toBeNull();
+    expectNothing();
   });
 
   it("cancelling the macOS prompt stays on the update screen", async () => {
@@ -83,7 +93,7 @@ describe("required driver update", () => {
 
     expect(screen.getByRole("button", { name: "Update Driver" })).toBeDefined();
     expect(screen.queryByRole("heading", { name: FAILURE })).toBeNull();
-    expect(fake.onboardingFile).toBeNull();
+    expectNothing();
   });
 
   it("has no way to skip it", () => {
@@ -101,7 +111,7 @@ describe("required driver update", () => {
     await clickUpdate();
 
     expect(screen.getByRole("heading", { name: REBOOT })).toBeDefined();
-    expect(fake.onboardingFile).toEqual(PENDING_REBOOT);
+    expectRebootOnly();
   });
 });
 
@@ -114,7 +124,7 @@ describe("optional driver update", () => {
     await clickUpdate();
 
     expect(screen.getByRole("heading", { name: REBOOT })).toBeDefined();
-    expect(fake.onboardingFile).toEqual(PENDING_REBOOT);
+    expectRebootOnly();
   });
 
   it("Not Now dismisses without installing", async () => {
@@ -124,7 +134,7 @@ describe("optional driver update", () => {
 
     expect(onDismiss).toHaveBeenCalledTimes(1);
     expect(fake.installs).toBe(0);
-    expect(fake.onboardingFile).toBeNull();
+    expectNothing();
   });
 
   it("a failure stays in the dialog; retry and Not Now both still work", async () => {
@@ -136,12 +146,12 @@ describe("optional driver update", () => {
     expect(screen.getByRole("alert").textContent).toContain("disk full");
     expect(screen.queryByRole("heading", { name: FAILURE })).toBeNull();
     expect(sessionStorage.getItem(STORAGE_KEY_ACTIVE_SCREEN)).toBeNull();
-    expect(fake.onboardingFile).toBeNull();
+    expectNothing();
     expect(screen.getByRole("button", { name: "Not Now" })).toBeDefined();
 
     await clickUpdate();
     expect(screen.getByRole("heading", { name: REBOOT })).toBeDefined();
-    expect(fake.onboardingFile).toEqual(PENDING_REBOOT);
+    expectRebootOnly();
     expect(onDismiss).not.toHaveBeenCalled();
   });
 

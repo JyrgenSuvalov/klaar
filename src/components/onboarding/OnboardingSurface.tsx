@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { DriverInstallDialog } from "./DriverInstallDialog";
 import { DriverLoadFallbackDialog } from "./DriverLoadFallbackDialog";
 import { InstallFailureDialog } from "./InstallFailureDialog";
@@ -14,19 +14,38 @@ import {
 import type { InstallError, OnboardingScreen } from "./types";
 
 interface Props {
-  /** Initial screen selected by the enumeration gate. */
-  initialScreen: OnboardingScreen;
+  /**
+   * The screen the enumeration gate currently decides on. The surface moves
+   * through its own screens (failure, retry, reboot prompt) from there, and
+   * switches to this one whenever the gate's decision changes.
+   */
+  gateScreen: OnboardingScreen;
   /**
    * Called when the onboarding flow completes and the user should be dropped
    * into the main UI. The gate re-evaluates regardless, so dismissal is
    * idempotent — the gate will re-trigger if the driver isn't actually there.
    */
   onDismiss: () => void;
+  /**
+   * Called with `true` when the user starts `install_driver` and `false`
+   * when it resolves, so the gate can hold its screen meanwhile.
+   */
+  onInstallingChange?: (installing: boolean) => void;
   /** For the update-required and update-available screens. */
   installedVersion?: string | null;
   minVersion?: string;
   /** For the update-available screen: version of the driver shipped in the app. */
   bundledVersion?: string | null;
+}
+
+/**
+ * The gate decision a screen stands for. An install failure is the screen
+ * its Try Again returns to: the gate never decides on a failure itself, so
+ * a failure restored from sessionStorage, followed by the gate deciding the
+ * install is still needed, is no change and the failure stays up.
+ */
+function gateDecision(screen: OnboardingScreen): OnboardingScreen["kind"] {
+  return screen.kind === "install-failure" ? (screen.retry ?? "install-needed") : screen.kind;
 }
 
 /**
@@ -47,13 +66,37 @@ interface Props {
  * so it survives quit-and-relaunch.
  */
 export function OnboardingSurface({
-  initialScreen,
+  gateScreen,
   onDismiss,
+  onInstallingChange,
   installedVersion,
   minVersion,
   bundledVersion,
 }: Props) {
-  const [screen, setScreen] = useState<OnboardingScreen>(initialScreen);
+  const [screen, setScreen] = useState<OnboardingScreen>(gateScreen);
+
+  // Follow the gate when its decision changes (e.g. it finds a pending
+  // reboot behind a restored install failure); otherwise keep the surface's
+  // own screen, so a re-evaluation that lands on the same decision doesn't
+  // undo a local transition such as install-needed → install-failure. The
+  // gate holds still while an install is in flight (`onInstallingChange`).
+  const [followedGateScreen, setFollowedGateScreen] = useState(gateScreen);
+  const [followCount, setFollowCount] = useState(0);
+  if (gateDecision(gateScreen) !== gateDecision(followedGateScreen)) {
+    setFollowedGateScreen(gateScreen);
+    setScreen(gateScreen);
+    setFollowCount((n) => n + 1);
+  }
+  // After following, sessionStorage must hold the new screen (or nothing),
+  // not the one it replaced: a webview reload rehydrates whatever is there
+  // and skips the gate's first check, so a stale failure would come back.
+  // Not on mount — the gate's first screen is already what's persisted, or
+  // recomputed on the next reload.
+  useEffect(() => {
+    if (followCount === 0) return;
+    clearPersistedScreen();
+    persistScreen(followedGateScreen);
+  }, [followCount, followedGateScreen]);
 
   // Wrap setScreen so every transition keeps sessionStorage in sync.
   // `persistScreen` writes only for terminal screens; `clearPersistedScreen`
@@ -87,10 +130,10 @@ export function OnboardingSurface({
   const handleFirstInstallSuccess = () => {
     clearPersistedScreen();
     // Sequential, NOT parallel: both helpers do read-modify-write on the same
-    // `onboarding-state.json`. Firing them as two concurrent `void`s races —
-    // each reads the file before the other writes, and the slower writer
-    // (rebootPending, which does extra IPCs for the boot timestamp + engine
-    // sync) clobbers the faster one (pendingPostInstallApps). After reboot
+    // `onboarding-state.json` (one in the backend, one here). Firing them as
+    // two concurrent `void`s races — each reads the file before the other
+    // writes, and the slower writer clobbers the faster one's key. If
+    // `pendingPostInstallApps` is the one lost, after reboot
     // the flag is missing, the user lands on main UI directly, and the
     // conferencing-apps screen is silently skipped. The whole IIFE is still
     // fire-and-forget — a write failure logs inside the store, the dialog
@@ -133,6 +176,7 @@ export function OnboardingSurface({
         <DriverInstallDialog
           onSuccess={handleFirstInstallSuccess}
           onFailure={handleFailure}
+          onInstallingChange={onInstallingChange}
         />
       );
 
@@ -166,6 +210,7 @@ export function OnboardingSurface({
           minVersion={minVersion ?? "required"}
           onUpdated={handleUpdateSuccess}
           onFailure={handleUpdateFailure}
+          onInstallingChange={onInstallingChange}
         />
       );
 
@@ -181,6 +226,7 @@ export function OnboardingSurface({
           bundledVersion={bundledVersion ?? "newer"}
           onLater={dismissAndClear}
           onUpdated={handleUpdateSuccess}
+          onInstallingChange={onInstallingChange}
         />
       );
 

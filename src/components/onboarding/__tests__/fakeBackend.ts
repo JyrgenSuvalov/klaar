@@ -22,12 +22,22 @@ export interface FakeBackend {
   minVersion: string;
   /** `null` when the app bundles no driver. */
   bundledVersion: string | null;
-  /** `onboarding-state.json`: `null` when absent, `"corrupt"` when unparseable. */
+  /**
+   * `onboarding-state.json` as the frontend reads and writes it: `null` when
+   * absent, `"corrupt"` when unparseable. The reboot-pending commands don't
+   * touch it here; the backend's handling of its `rebootPending` record is
+   * tested in Rust.
+   */
   onboardingFile: OnboardingPersistedState | null | "corrupt";
-  /** `kern.boottime`; 0 means the sysctl failed. */
-  bootTimestamp: number;
-  /** The engine's `reboot_pending` flag, as last set by the frontend. */
-  engineRebootPending: boolean;
+  /**
+   * What `get_reboot_pending` answers. `mark_reboot_pending` sets it, as the
+   * backend's engine flag keeps the answer `true` for the rest of the run.
+   */
+  rebootPending: boolean;
+  /** `mark_reboot_pending` still sets `rebootPending` but rejects, as when the file write fails. */
+  markWriteFails: boolean;
+  /** Every command invoked, in order. */
+  calls: string[];
   /** Payloads received by `report_frontend_error`. */
   reports: FrontendErrorPayload[];
   /** Commands that reject instead of answering. */
@@ -36,6 +46,12 @@ export interface FakeBackend {
   installErrors: unknown[];
   /** Number of `install_driver` calls. */
   installs: number;
+  /**
+   * Keep the next `install_driver` call in flight (as while macOS shows its
+   * password prompt) until the returned function is called; that function
+   * then lets it finish and waits for the frontend to settle.
+   */
+  holdNextInstall: () => () => Promise<void>;
   /** Rejections for the next `request_reboot` calls, in order; empty → success. */
   rebootErrors: unknown[];
   /** Number of `request_reboot` calls. */
@@ -48,6 +64,7 @@ type Handler = (event: { event: string; id: number; payload: unknown }) => void;
 
 export function installFakeBackend(initial: Partial<FakeBackend> = {}): FakeBackend {
   const listeners = new Map<string, Set<Handler>>();
+  let installHold: Promise<void> | null = null;
 
   const fake: FakeBackend = {
     driverInstalled: true,
@@ -56,14 +73,25 @@ export function installFakeBackend(initial: Partial<FakeBackend> = {}): FakeBack
     minVersion: "1.0.0",
     bundledVersion: "1.0.0",
     onboardingFile: null,
-    bootTimestamp: 1_000,
-    engineRebootPending: false,
+    rebootPending: false,
+    markWriteFails: false,
+    calls: [],
     reports: [],
     failing: new Set(),
     installErrors: [],
     installs: 0,
     rebootErrors: [],
     reboots: 0,
+    holdNextInstall: () => {
+      let release!: () => void;
+      installHold = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return async () => {
+        release();
+        await settle();
+      };
+    },
     emit: async (event, payload) => {
       act(() => {
         for (const handler of listeners.get(event) ?? []) {
@@ -97,16 +125,19 @@ export function installFakeBackend(initial: Partial<FakeBackend> = {}): FakeBack
         fake.reboots++;
         if (fake.rebootErrors.length > 0) throw fake.rebootErrors.shift();
         return null;
+      case "get_reboot_pending":
+        return fake.rebootPending;
+      case "mark_reboot_pending":
+        fake.rebootPending = true;
+        // The command's `Err(String)` arrives as a bare string.
+        // eslint-disable-next-line @typescript-eslint/only-throw-error
+        if (fake.markWriteFails) throw "write onboarding state: Permission denied";
+        return null;
       case "read_onboarding_state":
         if (fake.onboardingFile === "corrupt") throw new Error("expected value at line 1");
         return structuredClone(fake.onboardingFile);
       case "write_onboarding_state":
         fake.onboardingFile = structuredClone(args.state as OnboardingPersistedState);
-        return null;
-      case "get_boot_timestamp":
-        return fake.bootTimestamp;
-      case "set_reboot_pending":
-        fake.engineRebootPending = args.pending as boolean;
         return null;
       case "report_frontend_error":
         fake.reports.push(args.payload as FrontendErrorPayload);
@@ -119,15 +150,24 @@ export function installFakeBackend(initial: Partial<FakeBackend> = {}): FakeBack
   };
 
   vi.mocked(invoke).mockImplementation(((cmd: string, args?: Record<string, unknown>) => {
+    fake.calls.push(cmd);
     if (fake.failing.has(cmd)) return Promise.reject(new Error(`${cmd} failed`));
-    try {
-      return Promise.resolve(respond(cmd, args ?? {}));
-    } catch (e) {
-      // Tauri rejects with the command's serialized error (e.g.
-      // `{ kind: "CopyFailed", … }`), not an Error instance.
-      // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
-      return Promise.reject(e);
+    const answer = () => {
+      try {
+        return Promise.resolve(respond(cmd, args ?? {}));
+      } catch (e) {
+        // Tauri rejects with the command's serialized error (e.g.
+        // `{ kind: "CopyFailed", … }`), not an Error instance.
+        // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
+        return Promise.reject(e);
+      }
+    };
+    if (cmd === "install_driver" && installHold) {
+      const hold = installHold;
+      installHold = null;
+      return hold.then(answer);
     }
+    return answer();
   }) as typeof invoke);
 
   vi.mocked(listen).mockImplementation((event: string, handler: Handler) => {

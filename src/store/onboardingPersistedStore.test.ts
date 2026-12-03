@@ -1,17 +1,14 @@
 /**
  * Tests for `onboardingPersistedStore`.
  *
- * Coverage:
- *   - fresh state (no file → `getRebootPending()` is false)
- *   - match-case (boot timestamps equal → true)
- *   - reboot-detected (timestamps differ → false AND clears the file)
- *   - corrupt-JSON (`read_onboarding_state` rejects → false AND clears)
- *   - `setRebootPending` records the current boot timestamp
- *   - `clearRebootPending` removes the key without touching siblings
- *   - `get_boot_timestamp === 0` (sysctl unavailable) → conservative `true`
+ * Reboot-pending is decided by the backend (`get_reboot_pending` /
+ * `mark_reboot_pending`, unit-tested in `commands/system.rs`); here we only
+ * check that the store asks it rather than reading the file, and that the
+ * frontend-owned `pendingPostInstallApps` key round-trips without disturbing
+ * the backend's `rebootPending` record.
  */
 
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
@@ -19,49 +16,49 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 import { invoke } from "@tauri-apps/api/core";
 import {
+  clearPendingPostInstallApps,
+  getPendingPostInstallApps,
   getRebootPending,
+  setPendingPostInstallApps,
   setRebootPending,
-  clearRebootPending,
   type OnboardingPersistedState,
 } from "./onboardingPersistedStore";
 
 const invokeMock = vi.mocked(invoke);
 
+const RECORD = { value: true, bootTimestamp: 1_700_000_000 } as const;
+
 /**
- * Build an `invoke` mock that simulates the Rust IPC pair on top of an
- * in-memory file. `bootTimestamp` is what `get_boot_timestamp` returns.
- * If `corruptOnRead` is true, `read_onboarding_state` rejects on the first
- * call (and only the first call) — modelling JSON parse failure.
+ * In-memory `onboarding-state.json` behind the read/write IPCs. The
+ * reboot-pending commands answer from `rebootPending` without looking at
+ * the file, so a test can tell whether the store asked the backend.
  */
 function mockBackend(opts: {
   initialFile?: OnboardingPersistedState | null;
-  bootTimestamp: number;
+  rebootPending?: boolean;
   corruptOnRead?: boolean;
+  failing?: string[];
 }) {
   let file: OnboardingPersistedState | null = opts.initialFile ?? null;
-  let firstReadDone = false;
-  // Track the in-memory engine atomic so tests can assert that the store
-  // keeps it in lock-step with the file.
-  let engineRebootPending: boolean | null = null;
+  let corrupt = opts.corruptOnRead ?? false;
+  let marks = 0;
 
   invokeMock.mockImplementation((cmd: string, args?: unknown) => {
+    if (opts.failing?.includes(cmd)) return Promise.reject(new Error(`${cmd} failed`));
     switch (cmd) {
       case "read_onboarding_state":
-        if (opts.corruptOnRead && !firstReadDone) {
-          firstReadDone = true;
-          return Promise.reject(
-            new Error("parse onboarding state: expected `,` or `}`"),
-          );
+        if (corrupt) {
+          return Promise.reject(new Error("parse onboarding state: expected `,` or `}`"));
         }
-        firstReadDone = true;
         return Promise.resolve(file);
       case "write_onboarding_state":
         file = (args as { state: OnboardingPersistedState }).state;
+        corrupt = false;
         return Promise.resolve(undefined);
-      case "get_boot_timestamp":
-        return Promise.resolve(opts.bootTimestamp);
-      case "set_reboot_pending":
-        engineRebootPending = (args as { pending: boolean }).pending;
+      case "get_reboot_pending":
+        return Promise.resolve(opts.rebootPending ?? false);
+      case "mark_reboot_pending":
+        marks++;
         return Promise.resolve(undefined);
       default:
         return Promise.reject(new Error(`unexpected IPC: ${cmd}`));
@@ -72,8 +69,8 @@ function mockBackend(opts: {
     get file() {
       return file;
     },
-    get engineRebootPending() {
-      return engineRebootPending;
+    get marks() {
+      return marks;
     },
   };
 }
@@ -82,154 +79,67 @@ beforeEach(() => {
   invokeMock.mockReset();
 });
 
-describe("getRebootPending", () => {
-  it("returns false when no file exists (fresh install)", async () => {
-    mockBackend({ initialFile: null, bootTimestamp: 1_700_000_000 });
-    expect(await getRebootPending()).toBe(false);
-  });
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
-  it("returns false when the file exists but rebootPending is unset", async () => {
-    mockBackend({ initialFile: {}, bootTimestamp: 1_700_000_000 });
-    expect(await getRebootPending()).toBe(false);
-  });
-
-  it("returns true when persisted bootTimestamp matches the current OS value", async () => {
+describe("reboot pending", () => {
+  it.each([true, false])("getRebootPending returns the backend's answer (%s)", async (pending) => {
+    // The file says the opposite: the store must not decide from it.
     mockBackend({
-      initialFile: {
-        rebootPending: { value: true, bootTimestamp: 1_700_000_000 },
-      },
-      bootTimestamp: 1_700_000_000,
+      initialFile: pending ? {} : { rebootPending: RECORD },
+      rebootPending: pending,
     });
-    expect(await getRebootPending()).toBe(true);
+    expect(await getRebootPending()).toBe(pending);
   });
 
-  it("returns false AND clears the file when timestamps differ (reboot detected)", async () => {
-    const backend = mockBackend({
-      initialFile: {
-        rebootPending: { value: true, bootTimestamp: 1_700_000_000 },
-      },
-      bootTimestamp: 1_700_010_000, // newer boottime → user did reboot
-    });
-    expect(await getRebootPending()).toBe(false);
-    // File should now be clear of the rebootPending key.
-    expect(backend.file?.rebootPending).toBeUndefined();
+  it("getRebootPending rejects when the backend can't be reached", async () => {
+    mockBackend({ failing: ["get_reboot_pending"] });
+    await expect(getRebootPending()).rejects.toThrow();
   });
 
-  it("returns false AND clears the file when read_onboarding_state errors (corrupt JSON)", async () => {
-    const backend = mockBackend({
-      initialFile: {
-        rebootPending: { value: true, bootTimestamp: 1_700_000_000 },
-      },
-      bootTimestamp: 1_700_000_000,
-      corruptOnRead: true,
-    });
-    expect(await getRebootPending()).toBe(false);
-    // The corrupt-read path wrote `{}` to wipe the file.
+  it("setRebootPending asks the backend to record it", async () => {
+    const backend = mockBackend({});
+    await setRebootPending();
+    expect(backend.marks).toBe(1);
+    expect(backend.file).toBeNull();
+  });
+
+  it("setRebootPending swallows a backend failure", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    mockBackend({ failing: ["mark_reboot_pending"] });
+    await expect(setRebootPending()).resolves.toBeUndefined();
+  });
+});
+
+describe("pendingPostInstallApps", () => {
+  it("is false without a file", async () => {
+    mockBackend({});
+    expect(await getPendingPostInstallApps()).toBe(false);
+  });
+
+  it("set and clear keep the backend's rebootPending record", async () => {
+    const backend = mockBackend({ initialFile: { rebootPending: RECORD } });
+
+    await setPendingPostInstallApps();
+    expect(backend.file).toEqual({ rebootPending: RECORD, pendingPostInstallApps: { value: true } });
+    expect(await getPendingPostInstallApps()).toBe(true);
+
+    await clearPendingPostInstallApps();
+    expect(backend.file).toEqual({ rebootPending: RECORD });
+    expect(await getPendingPostInstallApps()).toBe(false);
+  });
+
+  it("clear is a no-op when the flag is absent", async () => {
+    mockBackend({ initialFile: {} });
+    await clearPendingPostInstallApps();
+    expect(invokeMock).not.toHaveBeenCalledWith("write_onboarding_state", expect.anything());
+  });
+
+  it("a corrupt file reads as empty and is reset", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const backend = mockBackend({ initialFile: { rebootPending: RECORD }, corruptOnRead: true });
+    expect(await getPendingPostInstallApps()).toBe(false);
     expect(backend.file).toEqual({});
-  });
-
-  it("conservatively returns true when get_boot_timestamp returns 0 (sysctl unavailable)", async () => {
-    mockBackend({
-      initialFile: {
-        rebootPending: { value: true, bootTimestamp: 1_700_000_000 },
-      },
-      bootTimestamp: 0,
-    });
-    // Cannot verify reboot occurred → keep the flag, don't silently re-enable
-    // the audio engine.
-    expect(await getRebootPending()).toBe(true);
-  });
-});
-
-describe("setRebootPending", () => {
-  it("writes the current boot timestamp to the file", async () => {
-    const backend = mockBackend({ initialFile: null, bootTimestamp: 1_700_000_000 });
-    await setRebootPending();
-    expect(backend.file?.rebootPending).toEqual({
-      value: true,
-      bootTimestamp: 1_700_000_000,
-    });
-  });
-
-  it("preserves unrelated keys when extending an existing file", async () => {
-    // Forward-compat guard: when future onboarding flags share this file,
-    // setRebootPending must not stomp on them.
-    const backend = mockBackend({
-      initialFile: { unknownFutureKey: "preserved" } as unknown as OnboardingPersistedState,
-      bootTimestamp: 1_700_000_000,
-    });
-    await setRebootPending();
-    expect(
-      (backend.file as unknown as Record<string, unknown>)["unknownFutureKey"],
-    ).toBe("preserved");
-    expect(backend.file?.rebootPending?.bootTimestamp).toBe(1_700_000_000);
-  });
-});
-
-describe("clearRebootPending", () => {
-  it("removes the rebootPending key without touching siblings", async () => {
-    const backend = mockBackend({
-      initialFile: {
-        rebootPending: { value: true, bootTimestamp: 1_700_000_000 },
-      },
-      bootTimestamp: 1_700_000_000,
-    });
-    await clearRebootPending();
-    expect(backend.file?.rebootPending).toBeUndefined();
-    // Field is omitted entirely (not serialised as `undefined`).
-    expect(Object.prototype.hasOwnProperty.call(backend.file, "rebootPending")).toBe(false);
-  });
-
-  it("is a no-op when rebootPending is already absent", async () => {
-    const backend = mockBackend({ initialFile: {}, bootTimestamp: 1_700_000_000 });
-    await clearRebootPending();
-    // No write_onboarding_state call should have fired.
-    expect(invokeMock).not.toHaveBeenCalledWith(
-      "write_onboarding_state",
-      expect.anything(),
-    );
-    expect(backend.file).toEqual({});
-    // Still nudge the engine atomic to false so a stale in-memory value
-    // can't outlive a missing file.
-    expect(backend.engineRebootPending).toBe(false);
-  });
-});
-
-// The file-backed store must keep the backend's in-memory `reboot_pending`
-// atomic in lock-step with every write/clear. These assertions guard the
-// contract documented in `set_reboot_pending` IPC.
-describe("engine reboot_pending sync", () => {
-  it("setRebootPending invokes set_reboot_pending(true)", async () => {
-    const backend = mockBackend({
-      initialFile: {},
-      bootTimestamp: 1_700_000_000,
-    });
-    await setRebootPending();
-    expect(backend.engineRebootPending).toBe(true);
-    expect(invokeMock).toHaveBeenCalledWith("set_reboot_pending", {
-      pending: true,
-    });
-  });
-
-  it("clearRebootPending invokes set_reboot_pending(false) when removing the key", async () => {
-    const backend = mockBackend({
-      initialFile: {
-        rebootPending: { value: true, bootTimestamp: 1_700_000_000 },
-      },
-      bootTimestamp: 1_700_000_000,
-    });
-    await clearRebootPending();
-    expect(backend.engineRebootPending).toBe(false);
-  });
-
-  it("getRebootPending → reboot detected path syncs the engine atomic to false", async () => {
-    const backend = mockBackend({
-      initialFile: {
-        rebootPending: { value: true, bootTimestamp: 1_700_000_000 },
-      },
-      bootTimestamp: 1_700_010_000, // newer boot → reboot detected
-    });
-    expect(await getRebootPending()).toBe(false);
-    expect(backend.engineRebootPending).toBe(false);
   });
 });

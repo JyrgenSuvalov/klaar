@@ -11,6 +11,8 @@ type Props = {
    * become an active CoreAudio device until the user reboots.
    */
   onUpdated: () => void;
+  /** `true` just before `install_driver` is invoked, `false` once it resolves. */
+  onInstallingChange?: (installing: boolean) => void;
 } & (
   | {
       /** Installed driver is below `MIN_DRIVER_VERSION`; no way to skip. */
@@ -41,7 +43,7 @@ type Props = {
  *   bundled one (a driver fix without an ABI change); the user may defer.
  */
 export function DriverUpdateRequiredDialog(props: Props) {
-  const { installedVersion, onUpdated } = props;
+  const { installedVersion, onUpdated, onInstallingChange } = props;
   const [updating, setUpdating] = useState(false);
   const [inlineError, setInlineError] = useState<string | null>(null);
 
@@ -49,6 +51,7 @@ export function DriverUpdateRequiredDialog(props: Props) {
     if (updating) return;
     setUpdating(true);
     setInlineError(null);
+    onInstallingChange?.(true);
     try {
       await invoke("install_driver");
       onUpdated();
@@ -65,6 +68,7 @@ export function DriverUpdateRequiredDialog(props: Props) {
       }
     } finally {
       setUpdating(false);
+      onInstallingChange?.(false);
     }
   };
 
