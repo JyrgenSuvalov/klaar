@@ -27,6 +27,8 @@
 //! Callable from any Tokio task; Tauri already owns the `NSApplication` main
 //! thread that AVFoundation requires for prompt presentation.
 
+use crate::engine_error::EngineError;
+
 /// Mirror of `AVAuthorizationStatus` for audio media.
 ///
 /// Kept as a plain Rust enum so the pure decision layer can be tested without
@@ -57,10 +59,6 @@ pub enum MicGateAction {
     Deny,
 }
 
-/// Error string returned when permission is denied. Matches the
-/// `EngineError` variant surfaced to the frontend (`parseEngineError` in
-/// `src/store/engineStore.ts`).
-pub const PERMISSION_DENIED_PERSISTENT: &str = "microphone_permission_denied_persistent";
 
 // ────────────────────────────────────────────────────────────────────────────
 // Pure decision layer
@@ -198,7 +196,7 @@ pub async fn request_access() -> bool {
 /// top of `try_start_engine` before any CoreAudio work.
 ///
 /// - `Ok(())` — permission is granted; proceed to open the input AudioUnit.
-/// - `Err(PERMISSION_DENIED_PERSISTENT)` — denied or restricted; caller must
+/// - `Err(MicrophonePermissionDeniedPersistent)` — denied or restricted; caller must
 ///   surface the persistent error variant and NOT open any CoreAudio
 ///   resources.
 ///
@@ -212,7 +210,7 @@ pub async fn request_access() -> bool {
 /// keeps focus naturally.
 pub async fn ensure_microphone_permission<F: FnOnce()>(
     on_prompt_resolved: F,
-) -> Result<(), String> {
+) -> Result<(), EngineError> {
     match decide_action(check_status()) {
         MicGateAction::Proceed => {
             log::debug!("mic_permission: already authorized");
@@ -220,7 +218,7 @@ pub async fn ensure_microphone_permission<F: FnOnce()>(
         }
         MicGateAction::Deny => {
             log::warn!("mic_permission: proactive gate denied (persistent)");
-            Err(PERMISSION_DENIED_PERSISTENT.to_string())
+            Err(EngineError::MicrophonePermissionDeniedPersistent)
         }
         MicGateAction::Prompt => {
             log::info!("mic_permission: prompting user (TCC request)");
@@ -234,7 +232,7 @@ pub async fn ensure_microphone_permission<F: FnOnce()>(
                 // Only Deny is reachable here; Prompt would loop forever.
                 _ => {
                     log::warn!("mic_permission: user denied access (persistent)");
-                    Err(PERMISSION_DENIED_PERSISTENT.to_string())
+                    Err(EngineError::MicrophonePermissionDeniedPersistent)
                 }
             }
         }
@@ -289,16 +287,5 @@ mod tests {
     #[test]
     fn classify_request_result_false_denies() {
         assert_eq!(classify_request_result(false), MicGateAction::Deny);
-    }
-
-    #[test]
-    fn permission_denied_persistent_matches_frontend_contract() {
-        // This string is the exact IPC error payload the frontend's
-        // `parseEngineError` looks for. Breaking it silently would lose the
-        // UI banner. Lock the contract here.
-        assert_eq!(
-            PERMISSION_DENIED_PERSISTENT,
-            "microphone_permission_denied_persistent"
-        );
     }
 }

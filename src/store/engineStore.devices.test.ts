@@ -20,15 +20,23 @@ const driver: AudioDevice = { id: "klaar", name: "Klaar", sampleRate: 48000, cha
 
 type Responder = () => unknown;
 
+/** A responder result that makes the command fail with `value`. */
+class Rejection {
+  constructor(readonly value: unknown) {}
+}
+
 function mockBackend(responders: Record<string, Responder>) {
   vi.mocked(invoke).mockImplementation((cmd: string) => {
     const respond = responders[cmd];
     if (!respond) return Promise.resolve(undefined);
-    try {
-      return Promise.resolve(respond());
-    } catch (e) {
-      return Promise.reject(e instanceof Error ? e : new Error(String(e)));
+    const result = respond();
+    if (result instanceof Rejection) {
+      // Tauri rejects with the command's serialised error value as-is,
+      // which for a typed Rust error is a plain object, not an Error.
+      // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
+      return Promise.reject(result.value);
     }
+    return Promise.resolve(result);
   });
 }
 
@@ -68,9 +76,8 @@ describe("engineStore device selection and reconnect", () => {
   it("keeps the backend's selection when set_input_device fails after saving it", async () => {
     useEngineStore.setState({ selectedInputUid: "old-mic" });
     mockBackend({
-      set_input_device: () => {
-        throw new Error("sample_rate_mismatch: 44100 vs 48000");
-      },
+      set_input_device: () =>
+        new Rejection({ kind: "sample_rate_mismatch", message: "input 44100 Hz ≠ output 48000 Hz" }),
       get_settings: () => ({ inputDeviceId: "usb-mic" }),
     });
 
@@ -79,15 +86,17 @@ describe("engineStore device selection and reconnect", () => {
     const s = useEngineStore.getState();
     expect(s.selectedInputUid).toBe("usb-mic");
     expect(s.isStreaming).toBe(false);
-    expect(s.engineError?.type).toBe("sample_rate_mismatch");
+    expect(s.engineError).toEqual({
+      type: "sample_rate_mismatch",
+      message: "input 44100 Hz ≠ output 48000 Hz",
+    });
   });
 
   it("keeps the previous selection when the backend rejects the device", async () => {
     useEngineStore.setState({ selectedInputUid: "old-mic" });
     mockBackend({
-      set_input_device: () => {
-        throw new Error("Device 'gone' not found");
-      },
+      set_input_device: () =>
+        new Rejection({ kind: "generic", message: "Device 'gone' not found" }),
       get_settings: () => ({ inputDeviceId: "old-mic" }),
     });
 

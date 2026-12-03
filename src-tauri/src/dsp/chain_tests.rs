@@ -218,7 +218,7 @@ mod tests {
         for band in &params.eq_bands {
             band.gain.store(0.0f32.to_bits(), Ordering::Relaxed);
         }
-        params.eq_bands[3].filter_type.store(FilterType::Bell.to_f32().to_bits(), Ordering::Relaxed);
+        params.eq_bands[3].set_filter_type(FilterType::Bell);
         params.eq_bands[3].frequency.store(1000.0f32.to_bits(), Ordering::Relaxed);
         params.eq_bands[3].gain.store(3.0f32.to_bits(), Ordering::Relaxed);
         params.eq_bands[3].q.store(2.0f32.to_bits(), Ordering::Relaxed);

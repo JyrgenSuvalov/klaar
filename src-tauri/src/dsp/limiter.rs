@@ -17,6 +17,7 @@ use std::sync::Arc;
 use crate::dsp::params::DspParams;
 use crate::dsp::biquad::{flush_denormal, sanitise};
 use crate::dsp::AudioProcessor;
+use crate::dsp::units::{db_to_linear, linear_to_db, time_coeff};
 
 pub struct Limiter {
     params: Arc<DspParams>,
@@ -41,12 +42,6 @@ impl Limiter {
             last_gain_reduction_db: 0.0,
         }
     }
-
-    #[inline]
-    fn time_coeff(time_ms: f32, sr: f32) -> f32 {
-        let time_s = (time_ms * 0.001).max(1e-6);
-        (-1.0 / (time_s * sr)).exp()
-    }
 }
 
 impl AudioProcessor for Limiter {
@@ -60,11 +55,11 @@ impl AudioProcessor for Limiter {
         let ceiling_internal_db = ceiling_db - 0.1;
 
         // User-facing release controls gain-stage recovery (gr_db smoothing).
-        let release_coeff = Self::time_coeff(self.params.limiter_release_ms(), sample_rate);
+        let release_coeff = time_coeff(self.params.limiter_release_ms(), sample_rate);
         // Envelope follower uses a fast internal release so the peak detector
         // tracks the signal closely; the audible release time comes from the
         // gain smoother above.
-        let env_release_coeff = Self::time_coeff(5.0, sample_rate);
+        let env_release_coeff = time_coeff(5.0, sample_rate);
 
         let mut max_gr_db_this_buf: f32 = 0.0;
 
@@ -112,20 +107,6 @@ impl AudioProcessor for Limiter {
         self.gr_db = 0.0;
         self.last_gain_reduction_db = 0.0;
     }
-}
-
-// ────────────────────────────────────────────────────────────────────────────
-// Helpers
-// ────────────────────────────────────────────────────────────────────────────
-
-#[inline]
-fn db_to_linear(db: f32) -> f32 {
-    10.0f32.powf(db / 20.0)
-}
-
-#[inline]
-fn linear_to_db(linear: f32) -> f32 {
-    if linear <= 0.0 { -96.0 } else { 20.0 * linear.log10() }
 }
 
 // ────────────────────────────────────────────────────────────────────────────

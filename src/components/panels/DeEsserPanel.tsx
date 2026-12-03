@@ -1,5 +1,6 @@
 import { useDspStore } from "@/store/dspStore";
 import { Knob } from "@/components/controls/Knob";
+import { knobRange } from "@/lib/dspParams";
 import { LiveGainReductionMeter, LiveMeter } from "@/components/controls/LiveMeters";
 import { BypassToggle } from "@/components/controls/BypassToggle";
 import { a11y } from "@/i18n/a11yStrings";
@@ -39,10 +40,7 @@ export function DeEsserPanel() {
           <Knob
             label="Freq"
             value={deEsser.frequency}
-            min={2000}
-            max={12000}
-            defaultValue={6000}
-            unit="Hz"
+            {...knobRange("deEsser", "frequency")}
             scale="log"
             onChange={(v) => setParam("deEsser", "frequency", v)}
             disabled={deEsser.bypassed}
@@ -50,10 +48,7 @@ export function DeEsserPanel() {
           <Knob
             label="Threshold"
             value={deEsser.threshold}
-            min={-40}
-            max={0}
-            defaultValue={-20}
-            unit="dB"
+            {...knobRange("deEsser", "threshold")}
             onChange={(v) => setParam("deEsser", "threshold", v)}
             disabled={deEsser.bypassed}
           />
@@ -71,35 +66,26 @@ export function DeEsserPanel() {
           <Knob
             label="Ratio"
             value={deEsser.ratio}
-            min={1.0}
-            max={10.0}
-            defaultValue={4.0}
+            {...knobRange("deEsser", "ratio")}
             step={0.1}
             decimals={1}
-            unit=":1"
             onChange={(v) => setParam("deEsser", "ratio", v)}
             disabled={deEsser.bypassed}
           />
           <Knob
             label="Attack"
             value={deEsser.attack}
-            min={0.1}
-            max={10}
-            defaultValue={1.0}
+            {...knobRange("deEsser", "attack")}
             scale="log"
             decimals={1}
-            unit="ms"
             onChange={(v) => setParam("deEsser", "attack", v)}
             disabled={deEsser.bypassed}
           />
           <Knob
             label="Release"
             value={deEsser.release}
-            min={10}
-            max={500}
-            defaultValue={50}
+            {...knobRange("deEsser", "release")}
             scale="log"
-            unit="ms"
             onChange={(v) => setParam("deEsser", "release", v)}
             disabled={deEsser.bypassed}
           />

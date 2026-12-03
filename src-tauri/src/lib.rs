@@ -7,6 +7,7 @@ mod device_format_listener;
 mod device_manager;
 mod device_monitor;
 mod dsp;
+mod engine_error;
 mod engine_state;
 mod logging;
 mod macos_permissions;

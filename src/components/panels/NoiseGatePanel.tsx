@@ -1,5 +1,6 @@
 import { useDspStore } from "@/store/dspStore";
 import { Knob } from "@/components/controls/Knob";
+import { knobRange } from "@/lib/dspParams";
 import { LiveGainReductionMeter } from "@/components/controls/LiveMeters";
 import { BypassToggle } from "@/components/controls/BypassToggle";
 import { a11y } from "@/i18n/a11yStrings";
@@ -31,40 +32,28 @@ export function NoiseGatePanel() {
           <Knob
             label="Threshold"
             value={gate.threshold}
-            min={-80}
-            max={0}
-            defaultValue={-40}
-            unit="dB"
+            {...knobRange("noiseGate", "threshold")}
             onChange={(v) => setParam("noiseGate", "threshold", v)}
             disabled={gate.bypassed}
           />
           <Knob
             label="Attack"
             value={gate.attack}
-            min={0.1}
-            max={100}
-            defaultValue={10}
-            unit="ms"
+            {...knobRange("noiseGate", "attack")}
             onChange={(v) => setParam("noiseGate", "attack", v)}
             disabled={gate.bypassed}
           />
           <Knob
             label="Release"
             value={gate.release}
-            min={1}
-            max={1000}
-            defaultValue={100}
-            unit="ms"
+            {...knobRange("noiseGate", "release")}
             onChange={(v) => setParam("noiseGate", "release", v)}
             disabled={gate.bypassed}
           />
           <Knob
             label="Range"
             value={gate.range}
-            min={-80}
-            max={0}
-            defaultValue={-80}
-            unit="dB"
+            {...knobRange("noiseGate", "range")}
             onChange={(v) => setParam("noiseGate", "range", v)}
             disabled={gate.bypassed}
           />

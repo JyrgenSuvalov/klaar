@@ -2,16 +2,19 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { combinedMagnitudeResponse, engineSampleRate, logSpacedFreqs } from "@/lib/eqMath";
 import type { EqBand } from "@/store/dspStore";
+import { EQ_BAND_RANGES } from "@/lib/dspParams";
 import { useEngineStore } from "@/store/engineStore";
 import { a11y } from "@/i18n/a11yStrings";
 import { BAND_COLORS } from "@/components/eq/bandColors";
 
 // ── Constants ──────────────────────────────────────────────────────────────
 
-const FREQ_MIN = 20;
-const FREQ_MAX = 20000;
-const DB_MAX = 24;
-const DB_MIN = -24;
+// The plot spans exactly the range a band can be set to, so a dragged handle
+// is clamped to values the backend accepts.
+const FREQ_MIN = EQ_BAND_RANGES.frequency.min;
+const FREQ_MAX = EQ_BAND_RANGES.frequency.max;
+const DB_MAX = EQ_BAND_RANGES.gain.max;
+const DB_MIN = EQ_BAND_RANGES.gain.min;
 const CURVE_POINTS = 512;
 
 // ── CSS-var → canvas colour bridge ────────────────────────────────────────

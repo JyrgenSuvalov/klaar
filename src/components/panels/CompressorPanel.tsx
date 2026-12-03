@@ -1,5 +1,6 @@
 import { useDspStore } from "@/store/dspStore";
 import { Knob } from "@/components/controls/Knob";
+import { knobRange } from "@/lib/dspParams";
 import { LiveGainReductionMeter } from "@/components/controls/LiveMeters";
 import { BypassToggle } from "@/components/controls/BypassToggle";
 import { a11y } from "@/i18n/a11yStrings";
@@ -29,50 +30,35 @@ export function CompressorPanel() {
           <Knob
             label="Threshold"
             value={comp.threshold}
-            min={-60}
-            max={0}
-            defaultValue={-18}
-            unit="dB"
+            {...knobRange("compressor", "threshold")}
             onChange={(v) => setParam("compressor", "threshold", v)}
             disabled={comp.bypassed}
           />
           <Knob
             label="Ratio"
             value={comp.ratio}
-            min={1}
-            max={20}
-            defaultValue={4}
-            unit=":1"
+            {...knobRange("compressor", "ratio")}
             onChange={(v) => setParam("compressor", "ratio", v)}
             disabled={comp.bypassed}
           />
           <Knob
             label="Attack"
             value={comp.attack}
-            min={0.1}
-            max={100}
-            defaultValue={5}
-            unit="ms"
+            {...knobRange("compressor", "attack")}
             onChange={(v) => setParam("compressor", "attack", v)}
             disabled={comp.bypassed}
           />
           <Knob
             label="Release"
             value={comp.release}
-            min={1}
-            max={1000}
-            defaultValue={100}
-            unit="ms"
+            {...knobRange("compressor", "release")}
             onChange={(v) => setParam("compressor", "release", v)}
             disabled={comp.bypassed}
           />
           <Knob
             label="Makeup"
             value={comp.makeupGain}
-            min={0}
-            max={30}
-            defaultValue={0}
-            unit="dB"
+            {...knobRange("compressor", "makeupGain")}
             onChange={(v) => setParam("compressor", "makeupGain", v)}
             disabled={comp.bypassed}
           />

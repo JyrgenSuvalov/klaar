@@ -30,6 +30,14 @@ export interface MeterData {
   limiterReduction: number;
 }
 
+/**
+ * An engine-start failure as the backend sends it (Rust `EngineError` in
+ * `src-tauri/src/engine_error.rs`). Read it with `toEngineError`.
+ */
+export type EngineErrorPayload =
+  | { kind: "sample_rate_mismatch" | "generic"; message: string }
+  | { kind: "microphone_permission_denied" | "microphone_permission_denied_persistent" | "driver_missing" };
+
 export type EngineError =
   | { type: "sample_rate_mismatch"; message: string }
   /**
@@ -444,7 +452,7 @@ export const useEngineStore = create<EngineState & EngineActions>((set, get) => 
       const started = await invoke<boolean>("set_input_device", { uid });
       set({ selectedInputUid: uid, isStreaming: started });
     } catch (err) {
-      const error = parseEngineError(err);
+      const error = toEngineError(err);
       set({ engineError: error, isStreaming: false });
       // The backend keeps a validated selection even when the engine then
       // fails to start, and rejects an unknown device without saving it.
@@ -673,23 +681,26 @@ export const useEngineStore = create<EngineState & EngineActions>((set, get) => 
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
-function parseEngineError(err: unknown): EngineError {
-  const msg = String(err);
-  // IMPORTANT: the persistent variant must be checked BEFORE the reactive
-  // variant, because the reactive substring is a prefix of the persistent
-  // one (`microphone_permission_denied` vs
-  // `microphone_permission_denied_persistent`).
-  if (msg.includes("microphone_permission_denied_persistent")) {
-    return { type: "microphone_permission_denied_persistent" };
+/**
+ * Turn an engine-start failure into the banner's `EngineError`. The backend
+ * sends `{ kind, message? }` (Rust `EngineError`, whose kinds are this
+ * union's types); anything else — an IPC failure, a plain string — is shown
+ * as a generic error.
+ */
+export function toEngineError(raw: unknown): NonNullable<EngineError> {
+  if (raw == null) return { type: "generic", message: String(raw) };
+  if (typeof raw === "string") return { type: "generic", message: raw };
+  if (raw instanceof Error) return { type: "generic", message: raw.message };
+  const { kind, message } = (raw ?? {}) as { kind?: unknown; message?: unknown };
+  const text = typeof message === "string" ? message : JSON.stringify(raw);
+  switch (kind) {
+    case "microphone_permission_denied":
+    case "microphone_permission_denied_persistent":
+    case "driver_missing":
+      return { type: kind };
+    case "sample_rate_mismatch":
+      return { type: kind, message: text };
+    default:
+      return { type: "generic", message: text };
   }
-  if (msg.includes("microphone_permission_denied")) {
-    return { type: "microphone_permission_denied" };
-  }
-  if (msg.includes("sample_rate_mismatch")) {
-    return { type: "sample_rate_mismatch", message: msg };
-  }
-  if (msg.includes("driver_missing")) {
-    return { type: "driver_missing" };
-  }
-  return { type: "generic", message: msg };
 }

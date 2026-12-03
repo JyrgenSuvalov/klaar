@@ -20,6 +20,7 @@ use std::sync::Arc;
 use crate::dsp::params::DspParams;
 use crate::dsp::biquad::sanitise;
 use crate::dsp::AudioProcessor;
+use crate::dsp::units::{db_to_linear, linear_to_db_detector, time_coeff};
 
 /// Release of the peak envelope detector. Short so the audible release
 /// comes from the gain smoother alone (matches the limiter's detector).
@@ -48,12 +49,6 @@ impl Compressor {
             last_gain_reduction_db: 0.0,
         }
     }
-
-    #[inline]
-    fn time_coeff(time_ms: f32, sr: f32) -> f32 {
-        let time_s = (time_ms * 0.001).max(1e-6);
-        (-1.0 / (time_s * sr)).exp()
-    }
 }
 
 impl AudioProcessor for Compressor {
@@ -63,13 +58,13 @@ impl AudioProcessor for Compressor {
         // Read parameters once per buffer
         let threshold_db = self.params.comp_threshold();
         let ratio = self.params.comp_ratio().max(1.0);
-        let attack_coeff = Self::time_coeff(self.params.comp_attack_ms(), sample_rate);
+        let attack_coeff = time_coeff(self.params.comp_attack_ms(), sample_rate);
         let release_ms = self.params.comp_release_ms();
-        let release_coeff = Self::time_coeff(release_ms, sample_rate);
+        let release_coeff = time_coeff(release_ms, sample_rate);
         // The detector's decay runs in series with the gain smoother, so it
         // must stay well below the user release or it would stretch it.
         let env_release_coeff =
-            Self::time_coeff(release_ms.min(ENVELOPE_RELEASE_MS), sample_rate);
+            time_coeff(release_ms.min(ENVELOPE_RELEASE_MS), sample_rate);
         let makeup_linear = db_to_linear(self.params.comp_makeup_db());
 
         let slope = 1.0 - 1.0 / ratio; // > 0 for ratio > 1
@@ -84,7 +79,7 @@ impl AudioProcessor for Compressor {
             self.envelope = abs_x.max(self.envelope * env_release_coeff);
 
             // ── Gain computation in dB ─────────────────────────────────────
-            let level_db = linear_to_db(self.envelope);
+            let level_db = linear_to_db_detector(self.envelope);
             let target_reduction_db = if level_db > threshold_db {
                 -((level_db - threshold_db) * slope) // negative = reducing
             } else {
@@ -118,20 +113,6 @@ impl AudioProcessor for Compressor {
         self.gain_reduction_db = 0.0;
         self.last_gain_reduction_db = 0.0;
     }
-}
-
-// ────────────────────────────────────────────────────────────────────────────
-// Helpers
-// ────────────────────────────────────────────────────────────────────────────
-
-#[inline]
-fn db_to_linear(db: f32) -> f32 {
-    10.0f32.powf(db / 20.0)
-}
-
-#[inline]
-fn linear_to_db(linear: f32) -> f32 {
-    if linear <= 1e-15 { -300.0 } else { 20.0 * linear.log10() }
 }
 
 // ────────────────────────────────────────────────────────────────────────────

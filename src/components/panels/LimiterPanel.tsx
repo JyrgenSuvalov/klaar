@@ -1,5 +1,6 @@
 import { useDspStore } from "@/store/dspStore";
 import { Knob } from "@/components/controls/Knob";
+import { knobRange } from "@/lib/dspParams";
 import { LiveGainReductionMeter } from "@/components/controls/LiveMeters";
 import { BypassToggle } from "@/components/controls/BypassToggle";
 import { a11y } from "@/i18n/a11yStrings";
@@ -29,20 +30,14 @@ export function LimiterPanel() {
           <Knob
             label="Ceiling"
             value={lim.ceiling}
-            min={-20}
-            max={0}
-            defaultValue={-1}
-            unit="dBFS"
+            {...knobRange("limiter", "ceiling")}
             onChange={(v) => setParam("limiter", "ceiling", v)}
             disabled={lim.bypassed}
           />
           <Knob
             label="Release"
             value={lim.release}
-            min={1}
-            max={500}
-            defaultValue={50}
-            unit="ms"
+            {...knobRange("limiter", "release")}
             onChange={(v) => setParam("limiter", "release", v)}
             disabled={lim.bypassed}
           />

@@ -5,6 +5,7 @@
 /// compressor, limiter) plus bypass states.
 use serde::{Deserialize, Serialize};
 use std::fs;
+use crate::dsp::param_table::{self, Param};
 use std::path::PathBuf;
 use uuid::Uuid;
 
@@ -12,33 +13,26 @@ use uuid::Uuid;
 // Effect parameter structs (serialisable snapshot of DspParams atomics)
 // ────────────────────────────────────────────────────────────────────────────
 
+// Every struct takes container-level `#[serde(default)]`: a field missing from
+// a profile file gets its `Default`, which comes from `dsp::param_table`.
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct NoiseGateParams {
-    #[serde(default = "default_gate_threshold")]
     pub threshold: f32,
-    #[serde(default = "default_gate_attack")]
     pub attack: f32,
-    #[serde(default = "default_gate_release")]
     pub release: f32,
-    #[serde(default = "default_gate_range")]
     pub range: f32,
-    #[serde(default)]
     pub bypassed: bool,
 }
-
-fn default_gate_threshold() -> f32 { -80.0 }
-fn default_gate_attack() -> f32 { 10.0 }
-fn default_gate_release() -> f32 { 100.0 }
-fn default_gate_range() -> f32 { -60.0 }
 
 impl Default for NoiseGateParams {
     fn default() -> Self {
         Self {
-            threshold: -80.0,
-            attack: 10.0,
-            release: 100.0,
-            range: -60.0,
+            threshold: Param::GateThreshold.default_value(),
+            attack: Param::GateAttack.default_value(),
+            release: Param::GateRelease.default_value(),
+            range: Param::GateRange.default_value(),
             bypassed: false,
         }
     }
@@ -71,80 +65,56 @@ pub enum FilterTypeSerde {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct EqBandData {
-    #[serde(default = "default_true")]
     pub enabled: bool,
-    #[serde(default)]
     pub filter_type: FilterTypeSerde,
-    #[serde(default = "default_frequency")]
     pub frequency: f32,
-    #[serde(default)]
     pub gain: f32,
-    #[serde(default = "default_q")]
     pub q: f32,
 }
 
-fn default_true() -> bool { true }
-fn default_frequency() -> f32 { 1000.0 }
-fn default_q() -> f32 { 1.0 }
-
+/// A generic band: an enabled, flat bell.
 impl Default for EqBandData {
     fn default() -> Self {
         Self {
             enabled: true,
             filter_type: FilterTypeSerde::Bell,
-            frequency: 1000.0,
-            gain: 0.0,
-            q: 1.0,
+            frequency: param_table::EQ_FREQUENCY.default,
+            gain: param_table::EQ_GAIN.default,
+            q: param_table::EQ_Q.default,
         }
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct EqParams {
-    #[serde(default = "default_eq_bands")]
     pub bands: Vec<EqBandData>,
-    #[serde(default)]
     pub bypassed: bool,
 }
 
-/// Default EQ band frequencies.
-///
-/// These match the engine's initial atomic values (80, 200, 500, 1k, 2.5k, 5k, 10k, 16k Hz,
-/// all bell type), kept consistent with the audio engine defaults.
-fn default_eq_bands() -> Vec<EqBandData> {
-    let freqs = [80.0f32, 200.0, 500.0, 1000.0, 2500.0, 5000.0, 10000.0, 16000.0];
-    freqs.iter().map(|&f| EqBandData {
-        frequency: f,
-        ..Default::default()
-    }).collect()
-}
-
+/// Flat bands at each band's home frequency.
 impl Default for EqParams {
     fn default() -> Self {
         Self {
-            bands: default_eq_bands(),
+            bands: param_table::EQ_DEFAULT_FREQUENCIES
+                .iter()
+                .map(|&frequency| EqBandData { frequency, ..EqBandData::default() })
+                .collect(),
             bypassed: false,
         }
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct DeEsserParams {
-    #[serde(default = "default_deesser_frequency")]
     pub frequency: f32,
-    #[serde(default)]
     pub threshold: f32,
-    #[serde(default = "default_deesser_ratio")]
     pub ratio: f32,
-    #[serde(default = "default_deesser_attack")]
     pub attack_ms: f32,
-    #[serde(default = "default_deesser_release")]
     pub release_ms: f32,
-    #[serde(default)]
     pub bypassed: bool,
     // NOTE: `reduction` was removed in profile schema v2. Old v1 profiles may
     // still contain a `"reduction": <f32>` field — serde silently drops it
@@ -154,76 +124,56 @@ pub struct DeEsserParams {
     // `improve-deesser-tweaking`).
 }
 
-fn default_deesser_frequency() -> f32 { 6000.0 }
-fn default_deesser_ratio() -> f32 { 4.0 }
-fn default_deesser_attack() -> f32 { 1.0 }
-fn default_deesser_release() -> f32 { 50.0 }
-
 impl Default for DeEsserParams {
     fn default() -> Self {
         Self {
-            frequency: 6000.0,
-            threshold: 0.0,
-            ratio: 4.0,
-            attack_ms: 1.0,
-            release_ms: 50.0,
+            frequency: Param::DeEsserFrequency.default_value(),
+            threshold: Param::DeEsserThreshold.default_value(),
+            ratio: Param::DeEsserRatio.default_value(),
+            attack_ms: Param::DeEsserAttack.default_value(),
+            release_ms: Param::DeEsserRelease.default_value(),
             bypassed: false,
         }
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct CompressorParams {
-    #[serde(default)]
     pub threshold: f32,
-    #[serde(default = "default_comp_ratio")]
     pub ratio: f32,
-    #[serde(default = "default_comp_attack")]
     pub attack: f32,
-    #[serde(default = "default_comp_release")]
     pub release: f32,
-    #[serde(default)]
     pub makeup_gain: f32,
-    #[serde(default)]
     pub bypassed: bool,
 }
-
-fn default_comp_ratio() -> f32 { 1.0 }
-fn default_comp_attack() -> f32 { 10.0 }
-fn default_comp_release() -> f32 { 100.0 }
 
 impl Default for CompressorParams {
     fn default() -> Self {
         Self {
-            threshold: 0.0,
-            ratio: 1.0,
-            attack: 10.0,
-            release: 100.0,
-            makeup_gain: 0.0,
+            threshold: Param::CompThreshold.default_value(),
+            ratio: Param::CompRatio.default_value(),
+            attack: Param::CompAttack.default_value(),
+            release: Param::CompRelease.default_value(),
+            makeup_gain: Param::CompMakeup.default_value(),
             bypassed: false,
         }
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct LimiterParams {
-    #[serde(default)]
     pub ceiling: f32,
-    #[serde(default = "default_limiter_release")]
     pub release: f32,
-    #[serde(default)]
     pub bypassed: bool,
 }
-
-fn default_limiter_release() -> f32 { 100.0 }
 
 impl Default for LimiterParams {
     fn default() -> Self {
         Self {
-            ceiling: 0.0,
-            release: 100.0,
+            ceiling: Param::LimiterCeiling.default_value(),
+            release: Param::LimiterRelease.default_value(),
             bypassed: false,
         }
     }
@@ -297,6 +247,42 @@ pub struct AllDspParams {
     pub limiter: LimiterParams,
 }
 
+/// The profile field holding each scalar parameter, as `&` or `&mut`.
+macro_rules! scalar_field {
+    ($all:expr, $p:expr, $($borrow:tt)+) => {
+        match $p {
+            Param::GateThreshold    => $($borrow)+ $all.noise_gate.threshold,
+            Param::GateAttack       => $($borrow)+ $all.noise_gate.attack,
+            Param::GateRelease      => $($borrow)+ $all.noise_gate.release,
+            Param::GateRange        => $($borrow)+ $all.noise_gate.range,
+            Param::DeEsserFrequency => $($borrow)+ $all.de_esser.frequency,
+            Param::DeEsserThreshold => $($borrow)+ $all.de_esser.threshold,
+            Param::DeEsserRatio     => $($borrow)+ $all.de_esser.ratio,
+            Param::DeEsserAttack    => $($borrow)+ $all.de_esser.attack_ms,
+            Param::DeEsserRelease   => $($borrow)+ $all.de_esser.release_ms,
+            Param::CompThreshold    => $($borrow)+ $all.compressor.threshold,
+            Param::CompRatio        => $($borrow)+ $all.compressor.ratio,
+            Param::CompAttack       => $($borrow)+ $all.compressor.attack,
+            Param::CompRelease      => $($borrow)+ $all.compressor.release,
+            Param::CompMakeup       => $($borrow)+ $all.compressor.makeup_gain,
+            Param::LimiterCeiling   => $($borrow)+ $all.limiter.ceiling,
+            Param::LimiterRelease   => $($borrow)+ $all.limiter.release,
+        }
+    };
+}
+
+impl AllDspParams {
+    /// The value of a scalar parameter.
+    pub fn scalar(&self, p: Param) -> f32 {
+        *scalar_field!(self, p, &)
+    }
+
+    /// The profile field holding a scalar parameter.
+    pub fn scalar_mut(&mut self, p: Param) -> &mut f32 {
+        scalar_field!(self, p, &mut)
+    }
+}
+
 impl Profile {
     /// Extract the DSP parameters portion of this profile.
     pub fn dsp_params(&self) -> AllDspParams {
@@ -330,11 +316,33 @@ pub(crate) fn migrate_profile(profile: &mut Profile) {
             profile.name,
             profile.version
         );
-        profile.de_esser.ratio = default_deesser_ratio();
-        profile.de_esser.attack_ms = default_deesser_attack();
-        profile.de_esser.release_ms = default_deesser_release();
+        profile.de_esser.ratio = Param::DeEsserRatio.default_value();
+        profile.de_esser.attack_ms = Param::DeEsserAttack.default_value();
+        profile.de_esser.release_ms = Param::DeEsserRelease.default_value();
         profile.version = 2;
     }
+}
+
+// ────────────────────────────────────────────────────────────────────────────
+// Starter profile
+// ────────────────────────────────────────────────────────────────────────────
+
+/// The "Default" profile created on first launch: a usable voice chain (each
+/// parameter's `reset` value in `param_table`, the flat default EQ), unlike
+/// the transparent engine defaults. Every effect but the limiter starts
+/// bypassed, so nothing changes until the user opts in; the limiter stays
+/// active for safety.
+pub(crate) fn starter_params() -> AllDspParams {
+    let mut p = AllDspParams::default();
+    for d in &param_table::SCALAR_PARAMS {
+        *p.scalar_mut(d.param) = d.range.reset;
+    }
+    p.noise_gate.bypassed = true;
+    p.eq.bypassed = true;
+    p.de_esser.bypassed = true;
+    p.compressor.bypassed = true;
+    p.limiter.bypassed = false;
+    p
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -492,41 +500,7 @@ impl ProfileManager {
 
         if !has_profiles {
             log::info!("No profiles found — creating default profile");
-            let default_params = AllDspParams {
-                noise_gate: NoiseGateParams {
-                    threshold: -40.0,
-                    attack: 5.0,
-                    release: 50.0,
-                    range: -60.0,
-                    bypassed: true,
-                },
-                eq: EqParams {
-                    bands: default_eq_bands(),
-                    bypassed: true,
-                },
-                de_esser: DeEsserParams {
-                    frequency: 6000.0,
-                    threshold: -20.0,
-                    ratio: 4.0,
-                    attack_ms: 1.0,
-                    release_ms: 50.0,
-                    bypassed: true,
-                },
-                compressor: CompressorParams {
-                    threshold: -18.0,
-                    ratio: 3.0,
-                    attack: 10.0,
-                    release: 100.0,
-                    makeup_gain: 0.0,
-                    bypassed: true,
-                },
-                limiter: LimiterParams {
-                    ceiling: -1.0,
-                    release: 50.0,
-                    bypassed: false, // Limiter always active for safety
-                },
-            };
-            self.save("Default", default_params)?;
+            self.save("Default", starter_params())?;
         }
 
         Ok(())
@@ -861,6 +835,113 @@ mod tests {
         assert_eq!(before.de_esser, after.de_esser);
         assert_eq!(before.compressor, after.compressor);
         assert_eq!(before.limiter, after.limiter);
+    }
+
+    /// A profile file exactly as this version writes it (v2, every field
+    /// present) must load unchanged, with no default filling anything in.
+    #[test]
+    fn existing_v2_profile_file_loads_unchanged() {
+        let (mgr, dir) = temp_manager();
+        let json = r#"{
+  "id": "on-disk",
+  "name": "Podcast",
+  "version": 2,
+  "createdAt": "2026-01-01T00:00:00+00:00",
+  "updatedAt": "2026-01-02T00:00:00+00:00",
+  "noiseGate": { "threshold": -45.0, "attack": 2.0, "release": 150.0, "range": -30.0, "bypassed": false },
+  "eq": {
+    "bands": [
+      { "enabled": true, "filterType": "highPass48", "frequency": 90.0, "gain": 0.0, "q": 0.707 },
+      { "enabled": false, "filterType": "lowShelf", "frequency": 200.0, "gain": -3.0, "q": 1.0 },
+      { "enabled": true, "filterType": "bell", "frequency": 500.0, "gain": 0.0, "q": 1.0 },
+      { "enabled": true, "filterType": "bell", "frequency": 1000.0, "gain": 2.5, "q": 1.4 },
+      { "enabled": true, "filterType": "bell", "frequency": 2500.0, "gain": 0.0, "q": 1.0 },
+      { "enabled": true, "filterType": "highShelf", "frequency": 5000.0, "gain": 1.5, "q": 1.0 },
+      { "enabled": true, "filterType": "bell", "frequency": 10000.0, "gain": 0.0, "q": 1.0 },
+      { "enabled": true, "filterType": "lowPass", "frequency": 16000.0, "gain": 0.0, "q": 0.707 }
+    ],
+    "bypassed": true
+  },
+  "deEsser": { "frequency": 7000.0, "threshold": -25.0, "ratio": 5.0, "attackMs": 0.5, "releaseMs": 80.0, "bypassed": false },
+  "compressor": { "threshold": -20.0, "ratio": 3.0, "attack": 8.0, "release": 120.0, "makeupGain": 4.0, "bypassed": false },
+  "limiter": { "ceiling": -1.5, "release": 40.0, "bypassed": false }
+}"#;
+        fs::write(dir.path().join("profiles").join("on-disk.json"), json).unwrap();
+
+        let p = mgr.load("on-disk").unwrap();
+        assert_eq!(p.version, 2);
+        assert_eq!(
+            p.noise_gate,
+            NoiseGateParams { threshold: -45.0, attack: 2.0, release: 150.0, range: -30.0, bypassed: false }
+        );
+        assert!(p.eq.bypassed);
+        assert_eq!(p.eq.bands.len(), 8);
+        assert_eq!(
+            p.eq.bands[0],
+            EqBandData { enabled: true, filter_type: FilterTypeSerde::HighPass48, frequency: 90.0, gain: 0.0, q: 0.707 }
+        );
+        assert_eq!(
+            p.eq.bands[1],
+            EqBandData { enabled: false, filter_type: FilterTypeSerde::LowShelf, frequency: 200.0, gain: -3.0, q: 1.0 }
+        );
+        assert_eq!(
+            p.de_esser,
+            DeEsserParams { frequency: 7000.0, threshold: -25.0, ratio: 5.0, attack_ms: 0.5, release_ms: 80.0, bypassed: false }
+        );
+        assert_eq!(
+            p.compressor,
+            CompressorParams { threshold: -20.0, ratio: 3.0, attack: 8.0, release: 120.0, makeup_gain: 4.0, bypassed: false }
+        );
+        assert_eq!(p.limiter, LimiterParams { ceiling: -1.5, release: 40.0, bypassed: false });
+
+        // Writing it back keeps the on-disk field names.
+        mgr.update("on-disk", p.dsp_params()).unwrap();
+        let written: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dir.path().join("profiles").join("on-disk.json")).unwrap()).unwrap();
+        assert_eq!(written["deEsser"]["attackMs"], 0.5);
+        assert_eq!(written["compressor"]["makeupGain"], 4.0);
+        assert_eq!(written["eq"]["bands"][0]["filterType"], "highPass48");
+    }
+
+    /// Fields missing from a file take the engine's defaults.
+    #[test]
+    fn missing_fields_take_the_engine_defaults() {
+        let json = r#"{ "id": "x", "name": "x", "createdAt": "", "updatedAt": "",
+                        "deEsser": { "frequency": 7000.0 }, "eq": { "bands": [ { "gain": 3.0 } ] } }"#;
+        let p: Profile = serde_json::from_str(json).unwrap();
+        assert_eq!(p.de_esser.frequency, 7000.0);
+        assert_eq!(p.de_esser.threshold, -20.0);
+        assert_eq!(p.de_esser.ratio, 4.0);
+        assert_eq!(p.eq.bands, vec![EqBandData { gain: 3.0, ..EqBandData::default() }]);
+        assert_eq!(p.eq.bands[0].frequency, 1000.0);
+        assert_eq!(p.limiter, LimiterParams::default());
+    }
+
+    #[test]
+    fn profile_defaults_match_the_engine_cold_start() {
+        let engine = crate::dsp::DspParams::new().get_all_params();
+        let profile = AllDspParams::default();
+        assert_eq!(engine.noise_gate, profile.noise_gate);
+        assert_eq!(engine.eq, profile.eq);
+        assert_eq!(engine.de_esser, profile.de_esser);
+        assert_eq!(engine.compressor, profile.compressor);
+        assert_eq!(engine.limiter, profile.limiter);
+    }
+
+    #[test]
+    fn starter_profile_is_the_bypassed_voice_chain() {
+        let s = starter_params();
+        assert_eq!(s.noise_gate, NoiseGateParams { threshold: -40.0, attack: 5.0, release: 50.0, range: -60.0, bypassed: true });
+        assert_eq!(s.eq, EqParams { bypassed: true, ..EqParams::default() });
+        assert_eq!(
+            s.de_esser,
+            DeEsserParams { frequency: 6000.0, threshold: -20.0, ratio: 4.0, attack_ms: 1.0, release_ms: 50.0, bypassed: true }
+        );
+        assert_eq!(
+            s.compressor,
+            CompressorParams { threshold: -18.0, ratio: 3.0, attack: 10.0, release: 100.0, makeup_gain: 0.0, bypassed: true }
+        );
+        assert_eq!(s.limiter, LimiterParams { ceiling: -1.0, release: 50.0, bypassed: false });
     }
 
     #[test]
