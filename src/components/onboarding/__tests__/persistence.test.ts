@@ -39,18 +39,13 @@ describe("onboarding/persistence", () => {
       expect(sessionStorage.getItem(STORAGE_KEY_ACTIVE_SCREEN)).toBeNull();
     });
 
-    it("does NOT persist installing", () => {
-      persistScreen({ kind: "installing" });
-      expect(sessionStorage.getItem(STORAGE_KEY_ACTIVE_SCREEN)).toBeNull();
-    });
-
     it("does NOT persist post-install-apps", () => {
       persistScreen({ kind: "post-install-apps" });
       expect(sessionStorage.getItem(STORAGE_KEY_ACTIVE_SCREEN)).toBeNull();
     });
 
     it("does NOT persist load-pending", () => {
-      persistScreen({ kind: "load-pending", entry: "post-install" });
+      persistScreen({ kind: "load-pending" });
       expect(sessionStorage.getItem(STORAGE_KEY_ACTIVE_SCREEN)).toBeNull();
     });
   });

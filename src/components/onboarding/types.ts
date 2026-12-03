@@ -1,34 +1,36 @@
 /**
  * Structured error returned by `install_driver`. Mirrors
- * `src-tauri/src/commands/driver.rs::InstallError`.
- *
- * **History:** the
- * old `RestartFailed` and `DeviceNotAppeared` variants were removed when
- * `install_driver` stopped touching `coreaudiod` and stopped polling for the
- * device to appear. Post-install device materialisation is now deferred until
- * the user reboots — see `RebootRequiredDialog` and
+ * `src-tauri/src/commands/driver.rs::InstallError`. The driver only becomes
+ * an active device after a reboot — see `RebootRequiredDialog` and
  * `store/onboardingPersistedStore.ts`.
  */
 export type InstallError =
   | { kind: "UserCancelled" }
   | { kind: "CopyFailed"; message: string };
 
-/**
- * Entry point that led us into the load-pending fallback. Determines what
- * Retry does on success (conferencing-apps screen vs. straight dismiss).
- *
- * Note: `post-install` is no longer reachable from `install_driver` itself
- * (DeviceNotAppeared was removed) but the variant is retained because the
- * launch-time gate path still uses `LoadPendingEntryPoint` and a future
- * non-reboot recovery flow may resurrect the post-install entry point.
- */
-export type LoadPendingEntryPoint = "post-install" | "launch-time";
+/** Map whatever `install_driver` rejected with onto an `InstallError`. */
+export function normalizeInstallError(raw: unknown): InstallError {
+  if (raw && typeof raw === "object" && "kind" in raw) {
+    const e = raw as { kind: string; message?: string };
+    switch (e.kind) {
+      case "UserCancelled":
+        return { kind: "UserCancelled" };
+      case "CopyFailed":
+        return { kind: "CopyFailed", message: e.message ?? "" };
+      default:
+        // Surface an unexpected kind verbatim so a backend/frontend
+        // mismatch is visible in the dialog instead of a generic message.
+        return { kind: "CopyFailed", message: `Unknown error: ${e.kind}` };
+    }
+  }
+  return { kind: "CopyFailed", message: String(raw) };
+}
 
 export type OnboardingScreen =
   | { kind: "install-needed" }
-  | { kind: "installing" }
   | { kind: "post-install-apps" }
-  | { kind: "load-pending"; entry: LoadPendingEntryPoint }
+  // Driver bundle is on disk but CoreAudio hasn't loaded it.
+  | { kind: "load-pending" }
   // `retry` says where Try Again goes. Absent → the first-install screen;
   // "update-required" → back to the required-update screen, so a failed
   // update never falls into the first-install flow.

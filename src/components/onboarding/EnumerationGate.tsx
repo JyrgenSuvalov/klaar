@@ -124,7 +124,7 @@ export function EnumerationGate({ children }: Props) {
         setState((s) => ({
           ...s,
           screen: filePresent
-            ? { kind: "load-pending", entry: "launch-time" }
+            ? { kind: "load-pending" }
             : { kind: "install-needed" },
         }));
         return;

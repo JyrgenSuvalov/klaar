@@ -11,7 +11,7 @@ import {
   setPendingPostInstallApps,
   setRebootPending,
 } from "@/store/onboardingPersistedStore";
-import type { InstallError, LoadPendingEntryPoint, OnboardingScreen } from "./types";
+import type { InstallError, OnboardingScreen } from "./types";
 
 interface Props {
   /** Initial screen selected by the enumeration gate (D2 in the design). */
@@ -129,30 +129,8 @@ export function OnboardingSurface({
     setScreenAndPersist(retry ? { kind: retry } : { kind: "install-needed" });
   };
 
-  const handleDriverReadyFromFallback = (entry: LoadPendingEntryPoint) => {
-    if (entry === "post-install") {
-      setScreenAndPersist({ kind: "post-install-apps" });
-    } else {
-      // Defensive double-clear: gate also clears on transition to main, but
-      // emitting it here too means the surface doesn't depend on parent
-      // semantics for cleanup correctness.
-      dismissAndClear();
-    }
-  };
-
   switch (screen.kind) {
     case "install-needed":
-      return (
-        <DriverInstallDialog
-          onSuccess={handleFirstInstallSuccess}
-          onFailure={handleFailure}
-        />
-      );
-
-    case "installing":
-      // `DriverInstallDialog` owns its own in-flight state; we don't render a
-      // separate "installing" screen. This case exists in the type union for
-      // future extensibility (e.g. a standalone progress screen).
       return (
         <DriverInstallDialog
           onSuccess={handleFirstInstallSuccess}
@@ -165,11 +143,7 @@ export function OnboardingSurface({
 
     case "load-pending":
       return (
-        <DriverLoadFallbackDialog
-          entry={screen.entry}
-          onDriverReady={handleDriverReadyFromFallback}
-          onDismiss={dismissAndClear}
-        />
+        <DriverLoadFallbackDialog onDriverReady={dismissAndClear} onDismiss={dismissAndClear} />
       );
 
     case "install-failure":

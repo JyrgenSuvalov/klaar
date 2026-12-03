@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ModalShell, ModalHeader, ModalBody, ModalFooter, ModalButton } from "./ModalShell";
-import type { InstallError } from "./types";
+import { normalizeInstallError, type InstallError } from "./types";
 
 type Props = {
   installedVersion: string;
@@ -53,7 +53,7 @@ export function DriverUpdateRequiredDialog(props: Props) {
       await invoke("install_driver");
       onUpdated();
     } catch (raw) {
-      const err = normalize(raw);
+      const err = normalizeInstallError(raw);
       if (err.kind === "UserCancelled") {
         return;
       }
@@ -117,19 +117,4 @@ export function DriverUpdateRequiredDialog(props: Props) {
       </ModalFooter>
     </ModalShell>
   );
-}
-
-function normalize(raw: unknown): InstallError {
-  if (raw && typeof raw === "object" && "kind" in raw) {
-    const e = raw as { kind: string; message?: string };
-    switch (e.kind) {
-      case "UserCancelled":
-        return { kind: "UserCancelled" };
-      case "CopyFailed":
-        return { kind: "CopyFailed", message: e.message ?? "" };
-      // `RestartFailed` / `DeviceNotAppeared` were retired. Unknown kinds
-      // fall through to the generic CopyFailed below.
-    }
-  }
-  return { kind: "CopyFailed", message: String(raw) };
 }

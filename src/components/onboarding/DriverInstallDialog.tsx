@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ModalShell, ModalHeader, ModalBody, ModalFooter, ModalButton } from "./ModalShell";
-import type { InstallError } from "./types";
+import { normalizeInstallError, type InstallError } from "./types";
 
 interface Props {
   onSuccess: () => void;
@@ -118,22 +118,4 @@ export function DriverInstallDialog({ onSuccess, onFailure }: Props) {
       </ModalFooter>
     </ModalShell>
   );
-}
-
-function normalizeInstallError(raw: unknown): InstallError {
-  if (raw && typeof raw === "object" && "kind" in raw) {
-    const e = raw as { kind: string; message?: string };
-    switch (e.kind) {
-      case "UserCancelled":
-        return { kind: "UserCancelled" };
-      case "CopyFailed":
-        return { kind: "CopyFailed", message: e.message ?? "" };
-      // `RestartFailed` and `DeviceNotAppeared` were retired. If an older
-      // backend somehow still emits them (downgrade scenario), surface them as
-      // a CopyFailed with the legacy kind in the message so QA notices.
-      default:
-        return { kind: "CopyFailed", message: `Unknown error: ${e.kind}` };
-    }
-  }
-  return { kind: "CopyFailed", message: String(raw) };
 }

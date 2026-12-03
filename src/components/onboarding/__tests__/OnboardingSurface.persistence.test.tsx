@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, act } from "@testing-library/react";
+import { render, screen, fireEvent } from "@testing-library/react";
 
 // Mock all the child dialogs so we can drive transitions via their callbacks
 // without engaging IPC. We just need controllable buttons that invoke the
@@ -45,7 +45,15 @@ vi.mock("@/store/onboardingPersistedStore", () => ({
 }));
 
 vi.mock("../DriverLoadFallbackDialog", () => ({
-  DriverLoadFallbackDialog: () => <div data-testid="load-pending-dialog" />,
+  DriverLoadFallbackDialog: (props: {
+    onDriverReady: () => void;
+    onDismiss: () => void;
+  }) => (
+    <div data-testid="load-pending-dialog">
+      <button onClick={props.onDriverReady}>driver-ready</button>
+      <button onClick={props.onDismiss}>restart-later</button>
+    </div>
+  ),
 }));
 
 vi.mock("../InstallFailureDialog", () => ({
@@ -157,31 +165,28 @@ describe("OnboardingSurface — persistence wiring", () => {
     expect(sessionStorage.getItem(STORAGE_KEY_ACTIVE_SCREEN)).toBeNull();
   });
 
-  it("clears persistence when dismiss propagates from load-pending", () => {
-    // Pre-seed a stale failure state, then mount on load-pending and dismiss.
-    sessionStorage.setItem(
-      STORAGE_KEY_ACTIVE_SCREEN,
-      JSON.stringify({
-        kind: "install-failure",
-        error: { kind: "CopyFailed", message: "boom" },
-      }),
-    );
-    const onDismiss = vi.fn();
-    render(
-      <OnboardingSurface
-        initialScreen={{ kind: "load-pending", entry: "post-install" }}
-        onDismiss={onDismiss}
-      />,
-    );
-    // Driving "dismiss" requires a real DriverLoadFallbackDialog mock with a
-    // dismiss button; instead, we directly assert that the dismissAndClear
-    // wrapper exists by triggering the post-install-apps Done path.
-    act(() => {
-      // No-op: this test is covered conceptually by the install-failure-clear
-      // test above; documenting intent with this comment.
-    });
-    // Sanity: the constructed surface didn't accidentally clear on mount.
-    expect(sessionStorage.getItem(STORAGE_KEY_ACTIVE_SCREEN)).not.toBeNull();
-    expect(onDismiss).not.toHaveBeenCalled();
-  });
+  it.each(["driver-ready", "restart-later"])(
+    "load-pending: %s clears persistence and dismisses",
+    (button) => {
+      // A stale failure from earlier in the session must not survive leaving
+      // the load-pending screen.
+      sessionStorage.setItem(
+        STORAGE_KEY_ACTIVE_SCREEN,
+        JSON.stringify({
+          kind: "install-failure",
+          error: { kind: "CopyFailed", message: "boom" },
+        }),
+      );
+      const onDismiss = vi.fn();
+      render(
+        <OnboardingSurface initialScreen={{ kind: "load-pending" }} onDismiss={onDismiss} />,
+      );
+      expect(sessionStorage.getItem(STORAGE_KEY_ACTIVE_SCREEN)).not.toBeNull();
+
+      fireEvent.click(screen.getByText(button));
+
+      expect(sessionStorage.getItem(STORAGE_KEY_ACTIVE_SCREEN)).toBeNull();
+      expect(onDismiss).toHaveBeenCalledTimes(1);
+    },
+  );
 });
