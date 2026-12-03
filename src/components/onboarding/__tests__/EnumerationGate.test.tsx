@@ -147,14 +147,26 @@ describe("reboot pending (onboarding-state.json)", () => {
     persistFailure();
     renderGate();
 
-    // First paint is the rehydrated failure. The mounted surface keeps its
-    // own screen, but the stale failure is wiped so it can't come back.
+    // First paint is the rehydrated failure; the gate's check then finds the
+    // pending reboot, and the mounted surface follows it.
     expect(screen.getByRole("heading", { name: SCREEN.failure })).toBeDefined();
     await settle();
+    await expectScreen(SCREEN.reboot);
     expect(sessionStorage.getItem(STORAGE_KEY_ACTIVE_SCREEN)).toBeNull();
 
     cleanup();
     renderGate();
+    await expectScreen(SCREEN.reboot);
+  });
+
+  it("replaces a restored failure when a focus re-check finds a pending reboot", async () => {
+    persistFailure();
+    renderGate();
+    await settle();
+    await expectScreen(SCREEN.failure);
+
+    fake.onboardingFile = { rebootPending: { value: true, bootTimestamp: 1_000 } };
+    await focusWindow();
     await expectScreen(SCREEN.reboot);
   });
 
@@ -281,6 +293,80 @@ describe("first install → reboot → conferencing apps", () => {
   });
 });
 
+describe("re-evaluation during an install", () => {
+  it("keeps the install flow when focus returns mid-install and lands on the reboot prompt", async () => {
+    fake.driverInstalled = false;
+    fake.driverFilePresent = false;
+    renderGate();
+    await expectScreen(SCREEN.install);
+
+    const finishInstall = fake.holdNextInstall();
+    fireEvent.click(screen.getByRole("button", { name: "Install Driver" }));
+    await settle();
+    expect(screen.getByRole("button", { name: "Installing…" })).toBeDefined();
+
+    // Back from the password prompt: the bundle is on disk but not loaded,
+    // which on its own the gate would show as load-pending.
+    fake.driverFilePresent = true;
+    await focusWindow();
+    await expectScreen(SCREEN.install);
+    expect(screen.getByRole("button", { name: "Installing…" })).toBeDefined();
+
+    await finishInstall();
+    await expectScreen(SCREEN.reboot);
+    await settle();
+    expect(fake.onboardingFile).toEqual({
+      rebootPending: { value: true, bootTimestamp: 1_000 },
+      pendingPostInstallApps: { value: true },
+    });
+
+    // Later re-checks agree with what the user sees.
+    await focusWindow();
+    await expectScreen(SCREEN.reboot);
+  });
+
+  it("keeps the update flow when focus returns mid-update", async () => {
+    fake.installedVersion = "0.9.0";
+    renderGate();
+    await expectScreen(SCREEN.update);
+
+    const finishInstall = fake.holdNextInstall();
+    fireEvent.click(screen.getByRole("button", { name: "Update Driver" }));
+    await settle();
+    fake.driverInstalled = false;
+    await focusWindow();
+    await expectScreen(SCREEN.update);
+    expect(screen.getByRole("button", { name: "Updating…" })).toBeDefined();
+
+    await finishInstall();
+    await expectScreen(SCREEN.reboot);
+  });
+
+  it("follows the gate again once the install has failed", async () => {
+    fake.driverInstalled = false;
+    fake.driverFilePresent = false;
+    fake.installErrors.push({ kind: "CopyFailed", message: "disk full" });
+    renderGate();
+    await expectScreen(SCREEN.install);
+
+    const finishInstall = fake.holdNextInstall();
+    fireEvent.click(screen.getByRole("button", { name: "Install Driver" }));
+    await settle();
+    await focusWindow();
+    await finishInstall();
+    await expectScreen(SCREEN.failure);
+
+    // Same decision as before the install: the failure stays up.
+    await focusWindow();
+    await expectScreen(SCREEN.failure);
+
+    // A different decision replaces it.
+    fake.driverFilePresent = true;
+    await focusWindow();
+    await expectScreen(SCREEN.loadPending);
+  });
+});
+
 describe("optional driver update", () => {
   it("offers the update when the bundled driver is newer", async () => {
     fake.bundledVersion = "1.0.1";
@@ -341,8 +427,33 @@ describe("session rehydration and remount heartbeat", () => {
     expect(screen.getByRole("heading", { name: SCREEN.failure })).toBeDefined();
     await settle();
     await expectScreen(SCREEN.failure);
+
+    // The gate still decides the install is needed: that's what the failure
+    // stands for, so a re-check keeps it up.
+    fake.driverInstalled = false;
+    fake.driverFilePresent = false;
+    await focusWindow();
+    await expectScreen(SCREEN.failure);
     fireEvent.click(screen.getByRole("button", { name: "Show details" }));
     expect(screen.getByText("disk full")).toBeDefined();
+  });
+
+  it("keeps a restored failed update while the update is still required", async () => {
+    sessionStorage.setItem(
+      STORAGE_KEY_ACTIVE_SCREEN,
+      JSON.stringify({
+        kind: "install-failure",
+        error: { kind: "CopyFailed", message: "disk full" },
+        retry: "update-required",
+      }),
+    );
+    fake.installedVersion = "0.9.0";
+    renderGate();
+    await focusWindow();
+    await expectScreen(SCREEN.failure);
+
+    fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
+    await expectScreen(SCREEN.update);
   });
 
   it("restores a persisted required update on first paint", () => {

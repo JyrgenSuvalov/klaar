@@ -36,6 +36,12 @@ export interface FakeBackend {
   installErrors: unknown[];
   /** Number of `install_driver` calls. */
   installs: number;
+  /**
+   * Keep the next `install_driver` call in flight (as while macOS shows its
+   * password prompt) until the returned function is called; that function
+   * then lets it finish and waits for the frontend to settle.
+   */
+  holdNextInstall: () => () => Promise<void>;
   /** Rejections for the next `request_reboot` calls, in order; empty → success. */
   rebootErrors: unknown[];
   /** Number of `request_reboot` calls. */
@@ -48,6 +54,7 @@ type Handler = (event: { event: string; id: number; payload: unknown }) => void;
 
 export function installFakeBackend(initial: Partial<FakeBackend> = {}): FakeBackend {
   const listeners = new Map<string, Set<Handler>>();
+  let installHold: Promise<void> | null = null;
 
   const fake: FakeBackend = {
     driverInstalled: true,
@@ -64,6 +71,16 @@ export function installFakeBackend(initial: Partial<FakeBackend> = {}): FakeBack
     installs: 0,
     rebootErrors: [],
     reboots: 0,
+    holdNextInstall: () => {
+      let release!: () => void;
+      installHold = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return async () => {
+        release();
+        await settle();
+      };
+    },
     emit: async (event, payload) => {
       act(() => {
         for (const handler of listeners.get(event) ?? []) {
@@ -150,14 +167,22 @@ export function installFakeBackend(initial: Partial<FakeBackend> = {}): FakeBack
 
   vi.mocked(invoke).mockImplementation(((cmd: string, args?: Record<string, unknown>) => {
     if (fake.failing.has(cmd)) return Promise.reject(new Error(`${cmd} failed`));
-    try {
-      return Promise.resolve(respond(cmd, args ?? {}));
-    } catch (e) {
-      // Tauri rejects with the command's serialized error (e.g.
-      // `{ kind: "CopyFailed", … }`), not an Error instance.
-      // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
-      return Promise.reject(e);
+    const answer = () => {
+      try {
+        return Promise.resolve(respond(cmd, args ?? {}));
+      } catch (e) {
+        // Tauri rejects with the command's serialized error (e.g.
+        // `{ kind: "CopyFailed", … }`), not an Error instance.
+        // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
+        return Promise.reject(e);
+      }
+    };
+    if (cmd === "install_driver" && installHold) {
+      const hold = installHold;
+      installHold = null;
+      return hold.then(answer);
     }
+    return answer();
   }) as typeof invoke);
 
   vi.mocked(listen).mockImplementation((event: string, handler: Handler) => {

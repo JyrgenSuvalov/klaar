@@ -31,7 +31,7 @@ beforeEach(() => {
 function renderRequired() {
   render(
     <OnboardingSurface
-      initialScreen={{ kind: "update-required" }}
+      gateScreen={{ kind: "update-required" }}
       onDismiss={() => {}}
       installedVersion="0.9.0"
       minVersion="1.0.0"
@@ -42,7 +42,7 @@ function renderRequired() {
 function renderOptional(onDismiss = vi.fn()) {
   render(
     <OnboardingSurface
-      initialScreen={{ kind: "update-available" }}
+      gateScreen={{ kind: "update-available" }}
       onDismiss={onDismiss}
       installedVersion="1.0.0"
       minVersion="1.0.0"

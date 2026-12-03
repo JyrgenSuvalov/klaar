@@ -14,14 +14,23 @@ import {
 import type { InstallError, OnboardingScreen } from "./types";
 
 interface Props {
-  /** Initial screen selected by the enumeration gate. */
-  initialScreen: OnboardingScreen;
+  /**
+   * The screen the enumeration gate currently decides on. The surface moves
+   * through its own screens (failure, retry, reboot prompt) from there, and
+   * switches to this one whenever the gate's decision changes.
+   */
+  gateScreen: OnboardingScreen;
   /**
    * Called when the onboarding flow completes and the user should be dropped
    * into the main UI. The gate re-evaluates regardless, so dismissal is
    * idempotent — the gate will re-trigger if the driver isn't actually there.
    */
   onDismiss: () => void;
+  /**
+   * Called with `true` when the user starts `install_driver` and `false`
+   * when it resolves, so the gate can hold its screen meanwhile.
+   */
+  onInstallingChange?: (installing: boolean) => void;
   /** For the update-required and update-available screens. */
   installedVersion?: string | null;
   minVersion?: string;
@@ -46,14 +55,36 @@ interface Props {
  * but `reboot-required` writes through to `store/onboardingPersistedStore`
  * so it survives quit-and-relaunch.
  */
+/**
+ * The gate decision a screen stands for. An install failure is the screen
+ * its Try Again returns to: the gate never decides on a failure itself, so
+ * a failure restored from sessionStorage, followed by the gate deciding the
+ * install is still needed, is no change and the failure stays up.
+ */
+function gateDecision(screen: OnboardingScreen): OnboardingScreen["kind"] {
+  return screen.kind === "install-failure" ? (screen.retry ?? "install-needed") : screen.kind;
+}
+
 export function OnboardingSurface({
-  initialScreen,
+  gateScreen,
   onDismiss,
+  onInstallingChange,
   installedVersion,
   minVersion,
   bundledVersion,
 }: Props) {
-  const [screen, setScreen] = useState<OnboardingScreen>(initialScreen);
+  const [screen, setScreen] = useState<OnboardingScreen>(gateScreen);
+
+  // Follow the gate when its decision changes (e.g. it finds a pending
+  // reboot behind a restored install failure); otherwise keep the surface's
+  // own screen, so a re-evaluation that lands on the same decision doesn't
+  // undo a local transition such as install-needed → install-failure. The
+  // gate holds still while an install is in flight (`onInstallingChange`).
+  const [followedGateScreen, setFollowedGateScreen] = useState(gateScreen);
+  if (gateDecision(gateScreen) !== gateDecision(followedGateScreen)) {
+    setFollowedGateScreen(gateScreen);
+    setScreen(gateScreen);
+  }
 
   // Wrap setScreen so every transition keeps sessionStorage in sync.
   // `persistScreen` writes only for terminal screens; `clearPersistedScreen`
@@ -133,6 +164,7 @@ export function OnboardingSurface({
         <DriverInstallDialog
           onSuccess={handleFirstInstallSuccess}
           onFailure={handleFailure}
+          onInstallingChange={onInstallingChange}
         />
       );
 
@@ -166,6 +198,7 @@ export function OnboardingSurface({
           minVersion={minVersion ?? "required"}
           onUpdated={handleUpdateSuccess}
           onFailure={handleUpdateFailure}
+          onInstallingChange={onInstallingChange}
         />
       );
 
@@ -181,6 +214,7 @@ export function OnboardingSurface({
           bundledVersion={bundledVersion ?? "newer"}
           onLater={dismissAndClear}
           onUpdated={handleUpdateSuccess}
+          onInstallingChange={onInstallingChange}
         />
       );
 

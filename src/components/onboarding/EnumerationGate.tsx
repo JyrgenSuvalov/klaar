@@ -85,18 +85,41 @@ export function EnumerationGate({ children }: Props) {
   // devices-changed event fires.
   const dismissedUntilEventRef = useRef(false);
 
+  // While the surface runs `install_driver`, the gate holds its screen. The
+  // install itself changes what the checks see (the bundle lands on disk
+  // before it loads, so focus returning from the password prompt reads as
+  // `load-pending`), and showing that would tear down the install dialog
+  // mid-flight; the surface moves on by itself when the install resolves.
+  // `installEpochRef` is bumped when an install starts and when it ends, so
+  // an evaluation that overlapped one in any way is discarded too.
+  const installingRef = useRef(false);
+  const installEpochRef = useRef(0);
+  const handleInstallingChange = useCallback((installing: boolean) => {
+    installingRef.current = installing;
+    installEpochRef.current++;
+  }, []);
+
+  /** Returns a check that the evaluation starting now may still apply. */
+  const startEvaluation = useCallback(() => {
+    const epoch = installEpochRef.current;
+    return () => !installingRef.current && installEpochRef.current === epoch;
+  }, []);
+
   /**
    * File-backed `rebootPending` takes precedence over every other gate
    * state. When active, we transition to `reboot-required` and wipe any
    * stale sessionStorage (`install-failure` / `update-required`) to
    * prevent it from resurrecting on a subsequent remount.
    *
-   * Returns `true` when the rebootPending screen was applied (callers
-   * should bail out of any further evaluation).
+   * Returns `true` when a reboot is pending (callers should bail out of
+   * any further evaluation); the screen is applied only if `stillCurrent()`.
    */
-  const applyRebootPendingIfActive = useCallback(async (): Promise<boolean> => {
+  const applyRebootPendingIfActive = useCallback(async (
+    stillCurrent: () => boolean,
+  ): Promise<boolean> => {
     try {
       if (await getRebootPending()) {
+        if (!stillCurrent()) return true;
         clearPersistedScreen();
         setState((s) => ({ ...s, screen: { kind: "reboot-required" } }));
         return true;
@@ -112,13 +135,16 @@ export function EnumerationGate({ children }: Props) {
 
   const reevaluate = useCallback(async () => {
     if (dismissedUntilEventRef.current) return;
+    const stillCurrent = startEvaluation();
+    if (!stillCurrent()) return;
     // Every event-driven re-evaluation re-checks rebootPending FIRST.
     // If still true, we do not transition out of the reboot-required screen.
-    if (await applyRebootPendingIfActive()) return;
+    if (await applyRebootPendingIfActive(stillCurrent)) return;
     try {
       const installed = await invoke<boolean>("is_driver_installed");
       if (!installed) {
         const filePresent = await invoke<boolean>("is_driver_file_present");
+        if (!stillCurrent()) return;
         setState((s) => ({
           ...s,
           screen: filePresent
@@ -138,6 +164,7 @@ export function EnumerationGate({ children }: Props) {
           return null;
         }),
       ]);
+      if (!stillCurrent()) return;
 
       if (installedVersion && isOlderThan(installedVersion, minVersion)) {
         setState((s) => ({
@@ -165,6 +192,7 @@ export function EnumerationGate({ children }: Props) {
       } catch (e) {
         console.warn("[EnumerationGate] getPendingPostInstallApps failed:", e);
       }
+      if (!stillCurrent()) return;
       if (routeToPostInstallApps) {
         setState((s) => ({
           ...s,
@@ -197,12 +225,13 @@ export function EnumerationGate({ children }: Props) {
       setState((s) => ({ ...s, installedVersion, minVersion, screen: "main" }));
     } catch (e) {
       console.error("[EnumerationGate] re-evaluation failed:", e);
+      if (!stillCurrent()) return;
       // Fail open — if the gate itself breaks, let the user into the main
       // UI; the existing engineStore banners surface the problem.
       clearPersistedScreen();
       setState((s) => ({ ...s, screen: "main" }));
     }
-  }, [applyRebootPendingIfActive]);
+  }, [applyRebootPendingIfActive, startEvaluation]);
 
   const reevaluateFromEvent = useCallback(async () => {
     dismissedUntilEventRef.current = false;
@@ -238,7 +267,7 @@ export function EnumerationGate({ children }: Props) {
     // re-evaluations are wired below and re-check rebootPending themselves
     // via `reevaluate()`.
     void (async () => {
-      if (await applyRebootPendingIfActive()) return;
+      if (await applyRebootPendingIfActive(startEvaluation())) return;
       if (!rehydratedOnMountRef.current) {
         void reevaluate();
       }
@@ -265,7 +294,7 @@ export function EnumerationGate({ children }: Props) {
       unlistenChanged?.();
       unlistenDisconnect?.();
     };
-  }, [reevaluate, reevaluateFromEvent, applyRebootPendingIfActive]);
+  }, [reevaluate, reevaluateFromEvent, applyRebootPendingIfActive, startEvaluation]);
 
   const handleDismiss = () => {
     // Any way out of the optional-update offer (Not Now, or Later on the
@@ -301,8 +330,9 @@ export function EnumerationGate({ children }: Props) {
   return (
     <OnboardingErrorBoundary>
       <OnboardingSurface
-        initialScreen={state.screen}
+        gateScreen={state.screen}
         onDismiss={handleDismiss}
+        onInstallingChange={handleInstallingChange}
         installedVersion={state.installedVersion}
         minVersion={state.minVersion}
         bundledVersion={state.bundledVersion}
