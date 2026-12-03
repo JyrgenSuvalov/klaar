@@ -1130,7 +1130,7 @@ pub fn play_recording(
     recording_mgr: State<'_, Mutex<RecordingManager>>,
 ) -> Result<(), String> {
     // The render callback plays the clip; without it nothing would.
-    if !handle.engine.lock().map_err(|e| format!("Lock poisoned: {e}"))?.is_running() {
+    if !handle.is_running() {
         return Err("Engine is not running — cannot play recording".to_string());
     }
 
@@ -1162,11 +1162,7 @@ pub fn poll_playback(
     handle: State<'_, EngineHandle>,
     recording_mgr: State<'_, Mutex<RecordingManager>>,
 ) -> Result<bool, String> {
-    let engine_running = handle
-        .engine
-        .lock()
-        .map_err(|e| format!("Lock poisoned: {e}"))?
-        .is_running();
+    let engine_running = handle.is_running();
 
     let mut mgr = recording_mgr
         .lock()
