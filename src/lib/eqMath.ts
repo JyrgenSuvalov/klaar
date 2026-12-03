@@ -1,14 +1,20 @@
 /**
  * Client-side biquad frequency response calculation.
  *
- * Implements the RBJ Audio EQ Cookbook formulas (Robert Bristow-Johnson).
- * Matches the Rust backend's biquad implementation exactly so the visual
- * curve reflects what the audio engine is doing.
+ * Implements the RBJ Audio EQ Cookbook formulas (Robert Bristow-Johnson)
+ * the same way as `src-tauri/src/dsp/biquad.rs` (`Coeffs::compute`) and
+ * `src-tauri/src/dsp/parametric_eq.rs` (48 dB/oct stage Qs), including their
+ * input guards, so the drawn curve is the response the engine applies when
+ * evaluated at the engine's sample rate (see `engineSampleRate`). The engine
+ * computes in f32 and this in f64, so results agree to rounding everywhere
+ * the curve is visible. `eqMath.test.ts` checks this against reference values
+ * generated from the Rust implementation; change both sides together.
  *
  * All formulas: https://www.w3.org/TR/audio-eq-cookbook/
  */
 
 import type { FilterType } from "@/store/dspStore";
+import type { AudioDevice } from "@/store/engineStore";
 
 // ── Butterworth constants ─────────────────────────────────────────────────
 
@@ -20,6 +26,13 @@ const BUTTERWORTH_8TH_ORDER_QS = [0.5098, 0.6013, 0.8999, 2.5628] as const;
 
 /** Reference Q for Butterworth normalisation (1/√2). */
 const BUTTERWORTH_REF_Q = Math.SQRT1_2;
+
+/**
+ * Highest usable fraction of the sample rate, as in `Coeffs::compute`.
+ * Also caps where responses are evaluated, since above Nyquist |H(e^jω)| is
+ * a mirror image of the response below it.
+ */
+const NYQUIST_LIMIT = 0.499;
 
 /** Returns the base filter type for coefficient computation. */
 function baseFilterType(ft: FilterType): FilterType {
@@ -52,11 +65,16 @@ export function computeCoeffs(
   q: number,
   sampleRate: number,
 ): BiquadCoeffs {
-  const w0 = (2 * Math.PI * frequency) / sampleRate;
+  // Same degenerate-input guards as the Rust side: keep the corner below
+  // Nyquist and Q strictly positive so alpha stays finite.
+  const freq = Math.min(Math.max(frequency, 1), sampleRate * NYQUIST_LIMIT);
+  const qSafe = Math.max(q, 0.001);
+
+  const w0 = (2 * Math.PI * freq) / sampleRate;
   const cos_w0 = Math.cos(w0);
   const sin_w0 = Math.sin(w0);
   const A = Math.pow(10, gain / 40); // linear amplitude (for peaking/shelf)
-  const alpha = sin_w0 / (2 * q);
+  const alpha = sin_w0 / (2 * qSafe);
 
   let b0: number, b1: number, b2: number, a0: number, a1: number, a2: number;
 
@@ -90,25 +108,29 @@ export function computeCoeffs(
       break;
     }
     case "highShelf": {
+      // Q form (2·√A·α), not the shelf-slope form: the engine treats the
+      // band's Q as a true Q, and the slope form's square root goes
+      // negative for Q > 1.
       const sqrtA = Math.sqrt(A);
-      const alpha_s = (sin_w0 / 2) * Math.sqrt((A + 1 / A) * (1 / q - 1) + 2);
-      b0 = A * (A + 1 + (A - 1) * cos_w0 + 2 * sqrtA * alpha_s);
+      b0 = A * (A + 1 + (A - 1) * cos_w0 + 2 * sqrtA * alpha);
       b1 = -2 * A * (A - 1 + (A + 1) * cos_w0);
-      b2 = A * (A + 1 + (A - 1) * cos_w0 - 2 * sqrtA * alpha_s);
-      a0 = A + 1 - (A - 1) * cos_w0 + 2 * sqrtA * alpha_s;
+      b2 = A * (A + 1 + (A - 1) * cos_w0 - 2 * sqrtA * alpha);
+      a0 = A + 1 - (A - 1) * cos_w0 + 2 * sqrtA * alpha;
       a1 = 2 * (A - 1 - (A + 1) * cos_w0);
-      a2 = A + 1 - (A - 1) * cos_w0 - 2 * sqrtA * alpha_s;
+      a2 = A + 1 - (A - 1) * cos_w0 - 2 * sqrtA * alpha;
       break;
     }
     case "lowShelf": {
+      // Q form (2·√A·α), not the shelf-slope form: the engine treats the
+      // band's Q as a true Q, and the slope form's square root goes
+      // negative for Q > 1.
       const sqrtA = Math.sqrt(A);
-      const alpha_s = (sin_w0 / 2) * Math.sqrt((A + 1 / A) * (1 / q - 1) + 2);
-      b0 = A * (A + 1 - (A - 1) * cos_w0 + 2 * sqrtA * alpha_s);
+      b0 = A * (A + 1 - (A - 1) * cos_w0 + 2 * sqrtA * alpha);
       b1 = 2 * A * (A - 1 - (A + 1) * cos_w0);
-      b2 = A * (A + 1 - (A - 1) * cos_w0 - 2 * sqrtA * alpha_s);
-      a0 = A + 1 + (A - 1) * cos_w0 + 2 * sqrtA * alpha_s;
+      b2 = A * (A + 1 - (A - 1) * cos_w0 - 2 * sqrtA * alpha);
+      a0 = A + 1 + (A - 1) * cos_w0 + 2 * sqrtA * alpha;
       a1 = -2 * (A - 1 + (A + 1) * cos_w0);
-      a2 = A + 1 + (A - 1) * cos_w0 - 2 * sqrtA * alpha_s;
+      a2 = A + 1 + (A - 1) * cos_w0 - 2 * sqrtA * alpha;
       break;
     }
     case "highPass48":
@@ -126,6 +148,9 @@ export function computeCoeffs(
   return { b0, b1, b2, a0, a1, a2 };
 }
 
+/** Linear magnitude floor (-300 dB) for exact response zeros. */
+const MAGNITUDE_FLOOR = 1e-15;
+
 /**
  * Evaluate the magnitude response (in dB) at a single normalised frequency ω.
  *
@@ -140,7 +165,10 @@ export function magnitudeResponseAtFreq(
   sampleRate: number,
 ): number {
   const { b0, b1, b2, a0, a1, a2 } = coeffs;
-  const w = (2 * Math.PI * frequency) / sampleRate;
+  // Points past Nyquist (a display axis wider than fs/2) take the value at
+  // the Nyquist edge instead of the mirrored response.
+  const f = Math.min(frequency, sampleRate * NYQUIST_LIMIT);
+  const w = (2 * Math.PI * f) / sampleRate;
   const cos1 = Math.cos(w);
   const cos2 = Math.cos(2 * w);
   const sin1 = Math.sin(w);
@@ -159,7 +187,9 @@ export function magnitudeResponseAtFreq(
 
   if (denMag < 1e-12) return 0;
 
-  return 20 * Math.log10(numMag / denMag);
+  // A response zero (e.g. a low-pass evaluated at Nyquist) would give
+  // -Infinity; floor it so summed curves stay finite.
+  return 20 * Math.log10(Math.max(numMag / denMag, MAGNITUDE_FLOOR));
 }
 
 /**
@@ -235,4 +265,33 @@ export function combinedMagnitudeResponse(
   }
 
   return result;
+}
+
+// ── Sample rate ────────────────────────────────────────────────────────────
+
+/** Rate the curve is evaluated at when the engine's rate isn't known. */
+export const FALLBACK_SAMPLE_RATE = 48000;
+
+/**
+ * Rates the engine can run at. Output is always the Klaar driver, which only
+ * offers these (`driver/src/constants.rs` `SUPPORTED_SAMPLE_RATES`), and the
+ * engine refuses to start when input and output rates differ.
+ */
+const ENGINE_SAMPLE_RATES: readonly number[] = [44100, 48000];
+
+/**
+ * Sample rate the engine processes at, for evaluating the curve. The engine
+ * runs at the selected input device's nominal rate, and the device list is
+ * re-read whenever a device's rate changes, so the selected device's reported
+ * rate tracks the engine's. A rate the engine can't run at (e.g. a Bluetooth
+ * headset in hands-free mode at 16 kHz) means the engine is stopped or about
+ * to be, so the curve falls back to 48 kHz then, as it does when no device is
+ * selected.
+ */
+export function engineSampleRate(
+  inputDevices: readonly AudioDevice[],
+  selectedInputUid: string | null,
+): number {
+  const rate = inputDevices.find((d) => d.id === selectedInputUid)?.sampleRate;
+  return rate !== undefined && ENGINE_SAMPLE_RATES.includes(rate) ? rate : FALLBACK_SAMPLE_RATE;
 }

@@ -95,6 +95,7 @@ impl AudioProcessor for ParametricEq {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dsp::biquad::Coeffs;
     use crate::dsp::params::{FilterType, DspParams};
     use std::sync::atomic::Ordering;
 
@@ -340,5 +341,181 @@ mod tests {
 
         let gain_db = to_db(rms(&buf[1024..]) / rms(&sig[1024..]));
         assert!(gain_db > -1.0, "LP48 should pass 100 Hz near unity: got {gain_db:.2} dB");
+    }
+
+    // ── Reference table shared with src/lib/eqMath.test.ts ────────────────
+    //
+    // The EQ display (`src/lib/eqMath.ts`) re-implements this maths in
+    // TypeScript and is tested against the same numbers. A change here that
+    // alters the response fails these tests; when it is intended, run
+    //   cargo test --lib print_eq_reference_table -- --ignored --nocapture
+    // paste its output into eqMath.test.ts, copy the same numbers into
+    // `EQ_REFERENCES` below, and update eqMath.ts to match.
+
+    /// Frequencies (Hz) at which `magnitudes_db` is measured.
+    const EQ_REFERENCE_FREQS: [f64; 12] =
+        [20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 12000.0, 16000.0, 20000.0];
+
+    /// Bottom of the EQ display's dB axis; responses below it are drawn at
+    /// the floor, and deep in the stop band they depend on f32 rounding.
+    const EQ_DISPLAY_DB_MIN: f64 = -24.0;
+
+    struct EqReference {
+        name: &'static str,
+        filter_type: FilterType,
+        freq: f32,
+        gain: f32,
+        q: f32,
+        sr: f32,
+        /// `Coeffs::compute` as [b0, b1, b2, a1, a2] (a0 normalised to 1).
+        /// For the 48 dB/oct types: the base HP/LP section at the band's Q.
+        coeffs: [f32; 5],
+        /// Response of a `ParametricEq` with only band 0 enabled.
+        magnitudes_db: [f64; 12],
+    }
+
+    const EQ_REFERENCES: &[EqReference] = &[
+        EqReference {
+            name: "bell", filter_type: FilterType::Bell, freq: 1000.0, gain: 6.0, q: 1.0, sr: 48000.0,
+            coeffs: [1.0439531e0, -1.8953207e0, 8.677223e-1, -1.8953207e0, 9.1167533e-1],
+            magnitudes_db: [0.0026, 0.0162, 0.0652, 0.2665, 1.8794, 6.0000, 1.8660, 0.4053, 0.0844, 0.0280, 0.0093, 0.0020],
+        },
+        EqReference {
+            name: "bell", filter_type: FilterType::Bell, freq: 200.0, gain: -12.0, q: 4.0, sr: 44100.0,
+            coeffs: [9.947165e-1, -1.9850821e0, 9.9117184e-1, -1.9850821e0, 9.8588836e-1],
+            magnitudes_db: [-0.0106, -0.0717, -0.4257, -11.9999, -0.2227, -0.0435, -0.0102, -0.0024, -0.0005, -0.0002, -0.0000, -0.0000],
+        },
+        EqReference {
+            name: "highShelf", filter_type: FilterType::HighShelf, freq: 4000.0, gain: 6.0, q: 1.0, sr: 48000.0,
+            coeffs: [1.7934779e0, -2.6676269e0, 1.1598523e0, -1.2657242e0, 5.514274e-1],
+            magnitudes_db: [-0.0001, -0.0005, -0.0018, -0.0073, -0.0449, -0.1699, -0.4418, 3.0000, 6.4320, 6.2002, 6.0713, 6.0157],
+        },
+        EqReference {
+            name: "highShelf", filter_type: FilterType::HighShelf, freq: 8000.0, gain: -9.0, q: 2.5, sr: 48000.0,
+            coeffs: [4.7903895e-1, -2.2699054e-1, 3.2481173e-1, -1.1642225e0, 7.4108267e-1],
+            magnitudes_db: [0.0000, 0.0003, 0.0011, 0.0045, 0.0279, 0.1128, 0.4707, 2.2447, -4.5000, -12.7618, -10.0593, -9.2115],
+        },
+        EqReference {
+            name: "highShelf", filter_type: FilterType::HighShelf, freq: 10000.0, gain: 24.0, q: 18.0, sr: 96000.0,
+            coeffs: [1.0998309e1, -2.0570133e1, 1.0798092e1, -7.234396e-1, 9.4970775e-1],
+            magnitudes_db: [-0.0001, -0.0007, -0.0030, -0.0120, -0.0755, -0.3069, -1.3112, -7.5496, 4.8989, 17.9121, 31.5754, 36.4706],
+        },
+        EqReference {
+            name: "lowShelf", filter_type: FilterType::LowShelf, freq: 120.0, gain: 6.0, q: 0.707, sr: 48000.0,
+            coeffs: [1.0038633e0, -1.9812205e0, 9.7770256e-1, -1.9813067e0, 9.814796e-1],
+            magnitudes_db: [6.0036, 5.8179, 4.0132, 0.7242, 0.0211, 0.0013, 0.0001, 0.0000, -0.0000, -0.0000, 0.0000, 0.0000],
+        },
+        EqReference {
+            name: "lowShelf", filter_type: FilterType::LowShelf, freq: 300.0, gain: -12.0, q: 3.0, sr: 44100.0,
+            coeffs: [9.9435914e-1, -1.9778339e0, 9.843806e-1, -1.9764835e0, 9.800902e-1],
+            magnitudes_db: [-12.0553, -12.3510, -13.5365, -19.5193, 6.3771, 1.2112, 0.2785, 0.0656, 0.0137, 0.0042, 0.0012, 0.0001],
+        },
+        EqReference {
+            name: "highPass", filter_type: FilterType::HighPass, freq: 80.0, gain: 0.0, q: 0.707, sr: 48000.0,
+            coeffs: [9.926215e-1, -1.985243e0, 9.926215e-1, -1.9851885e0, 9.852973e-1],
+            magnitudes_db: [-24.1446, -8.7893, -1.4941, -0.1107, -0.0030, -0.0002, -0.0000, -0.0000, -0.0000, 0.0000, 0.0000, 0.0000],
+        },
+        EqReference {
+            name: "lowPass", filter_type: FilterType::LowPass, freq: 12000.0, gain: 0.0, q: 2.0, sr: 44100.0,
+            coeffs: [4.562661e-1, 9.125322e-1, 4.562661e-1, 2.2197595e-1, 6.0308856e-1],
+            magnitudes_db: [0.0000, 0.0001, 0.0003, 0.0012, 0.0073, 0.0293, 0.1189, 0.5032, 2.5749, 6.0206, -8.7775, -30.6571],
+        },
+        EqReference {
+            name: "highPass48", filter_type: FilterType::HighPass48, freq: 100.0, gain: 0.0, q: 0.707, sr: 48000.0,
+            coeffs: [9.907853e-1, -1.9815706e0, 9.907853e-1, -1.9814857e0, 9.816555e-1],
+            magnitudes_db: [-74.7530, -48.4371, -3.0145, -0.0020, -0.0004, -0.0001, -0.0000, -0.0000, -0.0000, 0.0000, 0.0000, 0.0000],
+        },
+        EqReference {
+            name: "lowPass48", filter_type: FilterType::LowPass48, freq: 10000.0, gain: 0.0, q: 1.5, sr: 48000.0,
+            coeffs: [2.803309e-1, 5.606618e-1, 2.803309e-1, -3.91564e-1, 5.128876e-1],
+            magnitudes_db: [-0.0000, 0.0000, 0.0000, 0.0001, 0.0009, 0.0038, 0.0160, 0.0799, 1.1696, -17.1030, -56.4212, -109.8430],
+        },
+    ];
+
+    /// Magnitude response (dB) of a `ParametricEq` with only band 0 enabled,
+    /// at each of `EQ_REFERENCE_FREQS`: the DFT of its impulse response.
+    fn measured_response_db(r: &EqReference) -> [f64; 12] {
+        let params = Arc::new(DspParams::new());
+        for band in &params.eq_bands {
+            band.enabled.store(0.0f32.to_bits(), Ordering::Relaxed);
+        }
+        let b = &params.eq_bands[0];
+        b.enabled.store(1.0f32.to_bits(), Ordering::Relaxed);
+        b.filter_type.store(r.filter_type.to_f32().to_bits(), Ordering::Relaxed);
+        b.frequency.store(r.freq.to_bits(), Ordering::Relaxed);
+        b.gain.store(r.gain.to_bits(), Ordering::Relaxed);
+        b.q.store(r.q.to_bits(), Ordering::Relaxed);
+
+        let mut eq = ParametricEq::new(params, r.sr);
+        let mut ir = vec![0.0f32; 1 << 17];
+        ir[0] = 1.0;
+        eq.process(&mut ir, r.sr);
+
+        EQ_REFERENCE_FREQS.map(|f| {
+            let w = 2.0 * std::f64::consts::PI * f / r.sr as f64;
+            let (re, im) = ir.iter().enumerate().fold((0.0f64, 0.0f64), |(re, im), (k, x)| {
+                let phase = w * k as f64;
+                (re + *x as f64 * phase.cos(), im - *x as f64 * phase.sin())
+            });
+            20.0 * re.hypot(im).log10()
+        })
+    }
+
+    fn reference_label(r: &EqReference) -> String {
+        format!("{} {} Hz {} dB Q{} @ {}", r.name, r.freq, r.gain, r.q, r.sr)
+    }
+
+    #[test]
+    fn coefficients_match_eq_display_reference() {
+        for r in EQ_REFERENCES {
+            let c = Coeffs::compute(r.filter_type, r.freq, r.gain, r.q, r.sr);
+            let actual = [c.b0, c.b1, c.b2, c.a1, c.a2];
+            for (i, (a, e)) in actual.iter().zip(r.coeffs.iter()).enumerate() {
+                let tolerance = 1e-5 * e.abs().max(1.0);
+                assert!(
+                    (a - e).abs() <= tolerance,
+                    "{}: coeff {i} is {a:e}, reference {e:e}",
+                    reference_label(r)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn response_matches_eq_display_reference() {
+        for r in EQ_REFERENCES {
+            let measured = measured_response_db(r);
+            for ((f, m), e) in EQ_REFERENCE_FREQS.iter().zip(measured).zip(r.magnitudes_db) {
+                if e >= EQ_DISPLAY_DB_MIN {
+                    assert!(
+                        (m - e).abs() <= 0.005,
+                        "{}: {f} Hz is {m:.4} dB, reference {e:.4} dB",
+                        reference_label(r)
+                    );
+                } else {
+                    assert!(
+                        m < EQ_DISPLAY_DB_MIN,
+                        "{}: {f} Hz is {m:.4} dB, reference {e:.4} dB",
+                        reference_label(r)
+                    );
+                }
+            }
+        }
+    }
+
+    /// Prints the reference table in the TypeScript form used by
+    /// `src/lib/eqMath.test.ts`, for regenerating both tables.
+    #[test]
+    #[ignore]
+    fn print_eq_reference_table() {
+        for r in EQ_REFERENCES {
+            let c = Coeffs::compute(r.filter_type, r.freq, r.gain, r.q, r.sr);
+            let mags: Vec<String> =
+                measured_response_db(r).iter().map(|m| format!("{m:.4}")).collect();
+            println!(
+                "  {{ filterType: \"{}\", frequency: {}, gain: {}, q: {}, sampleRate: {}, coeffs: [{:e}, {:e}, {:e}, {:e}, {:e}], magnitudesDb: [{}] }},",
+                r.name, r.freq, r.gain, r.q, r.sr, c.b0, c.b1, c.b2, c.a1, c.a2, mags.join(", ")
+            );
+        }
     }
 }
