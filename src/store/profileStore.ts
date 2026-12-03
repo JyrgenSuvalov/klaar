@@ -80,12 +80,9 @@ export interface AllDspParams {
 
 export interface AppSettings {
   inputDeviceId: string | null;
-  outputDeviceId: string | null;
   activeProfileId: string | null;
   autoLaunch: boolean;
   processingEnabled: boolean;
-  sampleRate: number;
-  bufferSize: number;
 }
 
 export interface RestoreSessionResult {
