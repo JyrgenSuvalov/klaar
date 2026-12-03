@@ -194,10 +194,7 @@ impl AudioEngine {
 
                 if let Some(first) = channels.next() {
                     let first = &mut first[..num_frames];
-                    // The mic is read even during listen-back so it doesn't
-                    // build up a stale backlog to replay afterwards.
-                    mic.read(first);
-                    renderer.render(first);
+                    renderer.render_from(&mut mic, first);
                     // The stream format is mono; mirror defensively if the
                     // device ever hands us more channels.
                     for channel in channels {
@@ -338,7 +335,8 @@ fn linear_to_db(linear: f32) -> f32 {
 /// closure so the signal routing can be tested without devices.
 ///
 /// Per block, starting from the live mic block in `out`:
-/// 1. If recording, append that raw mic block to the take.
+/// 1. If recording, append that mic block (as delivered to the chain) to
+///    the take.
 /// 2. If a listen-back clip is pending, fade the virtual mic out; once it is
 ///    silent, run the clip (not the mic) through the chain and send it to
 ///    the headphone monitor whenever the monitor has room, keeping the
@@ -371,6 +369,15 @@ impl OutputRenderer {
         }
     }
 
+    /// Read the next mic block from `mic` into `out` and render it. The mic
+    /// is read on every block, listen-back included, so it never builds up
+    /// a stale backlog to replay afterwards. Real-time safe.
+    #[inline]
+    pub(crate) fn render_from(&mut self, mic: &mut DriftReader, out: &mut [f32]) {
+        mic.read(out);
+        self.render(out);
+    }
+
     /// Turn the mic block in `out` into the next block for the virtual mic.
     /// Real-time safe.
     #[inline]
@@ -379,8 +386,9 @@ impl OutputRenderer {
         let sr = *sample_rate;
         let processing = state.processing_enabled.load(Ordering::Relaxed);
 
-        // Record the raw mic: a take can then be auditioned against any
-        // settings, and is never processed twice on playback.
+        // Record the mic as delivered to the chain, before any processing:
+        // a take can then be auditioned against any settings, and is never
+        // processed twice on playback.
         state.with_recording(|take| take.push(out));
 
         // The clip may only start once the virtual mic has faded out: until
@@ -644,6 +652,39 @@ mod tests {
 
         drain(playback.monitor());
         assert!(playback.is_finished());
+    }
+
+    /// Listen-back keeps the virtual mic silent, but the mic FIFO must
+    /// still be read every block or a stale backlog plays after the clip.
+    #[test]
+    fn mic_fifo_is_drained_during_listen_back() {
+        let mut rig = Rig::new(false);
+        let bridge = Arc::new(ClockBridge::new(BRIDGE_CAPACITY));
+        let mut mic = DriftReader::new(bridge.clone(), SR);
+        let mut out = vec![0.0; BLOCK];
+        let mut blocks = 0;
+        while !mic.is_live() {
+            assert!(blocks < 200, "drift reader never went live");
+            bridge.push(&[0.2; BLOCK]);
+            rig.renderer.render_from(&mut mic, &mut out);
+            blocks += 1;
+        }
+        let steady = bridge.len();
+
+        // A clip far longer than the run below, with the headphones never
+        // taking any of it, so it stays pending throughout.
+        let playback = Arc::new(Playback::new(&vec![0.7; BLOCK * 2_000], SR as u32));
+        rig.state.set_playback(playback);
+        for _ in 0..200 {
+            bridge.push(&[0.2; BLOCK]);
+            rig.renderer.render_from(&mut mic, &mut out);
+            assert!(
+                bridge.len() <= steady + BLOCK,
+                "mic backing up during listen-back: {} > {steady} + {BLOCK}",
+                bridge.len(),
+            );
+        }
+        assert!(is_silent(&out), "virtual mic must stay silent during listen-back");
     }
 
     #[test]
