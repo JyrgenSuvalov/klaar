@@ -313,25 +313,46 @@ fn classify_install_error(exit_code: i32, stderr: &str) -> InstallError {
 pub(crate) const UNINSTALL_REBOOT_MESSAGE: &str =
     "The Klaar driver was removed. Restart your Mac to finish uninstalling it.";
 
+/// Shown when there was no bundle to remove, so no admin prompt was shown
+/// and no reboot is needed.
+pub(crate) const UNINSTALL_NOT_INSTALLED_MESSAGE: &str = "The Klaar driver is already uninstalled.";
+
 /// Remove the driver bundle from the HAL directory. Succeeds with a
 /// reboot-required message when the bundle is gone afterwards.
 #[tauri::command]
 pub async fn uninstall_driver() -> Result<String, String> {
-    let script = build_uninstall_script(KLAAR_DRIVER_PATH);
-    let invocation = build_osascript_invocation(&script, UNINSTALL_PROMPT);
-    let output = tokio::task::spawn_blocking(move || {
-        Command::new("osascript").arg("-e").arg(invocation).output()
+    // osascript blocks while the admin prompt is shown.
+    tokio::task::spawn_blocking(|| {
+        uninstall_at(Path::new(KLAAR_DRIVER_PATH), || {
+            let script = build_uninstall_script(KLAAR_DRIVER_PATH);
+            let output = Command::new("osascript")
+                .arg("-e")
+                .arg(build_osascript_invocation(&script, UNINSTALL_PROMPT))
+                .output()
+                .map_err(|e| format!("osascript spawn failed: {e}"))?;
+            Ok((
+                output.status.success(),
+                String::from_utf8_lossy(&output.stderr).trim().to_string(),
+            ))
+        })
     })
     .await
-    .map_err(|e| format!("osascript task join failed: {e}"))?
-    .map_err(|e| format!("osascript spawn failed: {e}"))?;
+    .map_err(|e| format!("uninstall task join failed: {e}"))?
+}
 
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    uninstall_outcome(
-        output.status.success(),
-        &stderr,
-        Path::new(KLAAR_DRIVER_PATH).exists(),
-    )
+/// Uninstall the bundle at `bundle`, running the privileged removal through
+/// `run_privileged`, which returns `(exit ok, stderr)`. When there is no
+/// bundle we return before prompting: otherwise a cancelled prompt would
+/// look like a successful removal, since the bundle is absent afterwards.
+fn uninstall_at(
+    bundle: &Path,
+    run_privileged: impl FnOnce() -> Result<(bool, String), String>,
+) -> Result<String, String> {
+    if !bundle.exists() {
+        return Ok(UNINSTALL_NOT_INSTALLED_MESSAGE.to_string());
+    }
+    let (osascript_ok, stderr) = run_privileged()?;
+    uninstall_outcome(osascript_ok, &stderr, bundle.exists())
 }
 
 /// Compose the privileged uninstall script. Like the install script it
@@ -531,6 +552,35 @@ mod tests {
             uninstall_outcome(false, "some trailing error", false),
             Ok(UNINSTALL_REBOOT_MESSAGE.to_string())
         );
+    }
+
+    #[test]
+    fn uninstall_at_returns_early_without_prompting_when_not_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("Klaar.driver");
+        let result = uninstall_at(&bundle, || panic!("must not prompt for admin"));
+        assert_eq!(result, Ok(UNINSTALL_NOT_INSTALLED_MESSAGE.to_string()));
+    }
+
+    #[test]
+    fn uninstall_at_reports_reboot_once_the_bundle_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("Klaar.driver");
+        fs::create_dir(&bundle).unwrap();
+        let result = uninstall_at(&bundle, || {
+            fs::remove_dir(&bundle).unwrap();
+            Ok((true, String::new()))
+        });
+        assert_eq!(result, Ok(UNINSTALL_REBOOT_MESSAGE.to_string()));
+    }
+
+    #[test]
+    fn uninstall_at_fails_when_the_prompt_is_cancelled() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("Klaar.driver");
+        fs::create_dir(&bundle).unwrap();
+        let err = uninstall_at(&bundle, || Ok((false, "User cancelled.".to_string()))).unwrap_err();
+        assert!(err.contains("User cancelled."));
     }
 
     #[test]
