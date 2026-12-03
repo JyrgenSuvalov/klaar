@@ -19,7 +19,8 @@
 // with far less surface area to maintain.
 
 import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, it, expect } from "vitest";
 import { render } from "@testing-library/react";
 import axe from "axe-core";
@@ -34,8 +35,11 @@ import {
 } from "./contrast";
 
 // Read from disk: Vitest replaces CSS imports (even `?raw`) with empty
-// modules. Vitest runs from the repo root.
-const indexCss = readFileSync(resolve(process.cwd(), "src/index.css"), "utf8");
+// modules. Resolved from this file so the working directory doesn't matter.
+const indexCss = readFileSync(
+  resolve(dirname(fileURLToPath(import.meta.url)), "../index.css"),
+  "utf8",
+);
 const { base, highContrast } = parsePalettes(indexCss);
 
 // ── Pair definitions ────────────────────────────────────────────────────────
