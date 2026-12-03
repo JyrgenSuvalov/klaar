@@ -117,11 +117,16 @@ export function OnboardingSurface({
   };
   const handleFailure = (error: InstallError) =>
     setScreenAndPersist({ kind: "install-failure", error });
-  const handleRetryAfterFailure = () => {
+  // A failed required update retries as an update: routing it through
+  // `install-needed` would run the first-install success path and send an
+  // existing user through the conferencing-apps setup after the reboot.
+  const handleUpdateFailure = (error: InstallError) =>
+    setScreenAndPersist({ kind: "install-failure", error, retry: "update-required" });
+  const handleRetryAfterFailure = (retry: "update-required" | undefined) => {
     // Clear before transitioning so a remount during the transient
-    // `install-needed` render doesn't rehydrate the just-cleared failure.
+    // retry-screen render doesn't rehydrate the just-cleared failure.
     clearPersistedScreen();
-    setScreenAndPersist({ kind: "install-needed" });
+    setScreenAndPersist(retry ? { kind: retry } : { kind: "install-needed" });
   };
 
   const handleDriverReadyFromFallback = (entry: LoadPendingEntryPoint) => {
@@ -171,7 +176,7 @@ export function OnboardingSurface({
       return (
         <InstallFailureDialog
           error={screen.error}
-          onTryAgain={handleRetryAfterFailure}
+          onTryAgain={() => handleRetryAfterFailure(screen.retry)}
         />
       );
 
@@ -188,13 +193,15 @@ export function OnboardingSurface({
           installedVersion={installedVersion ?? "unknown"}
           minVersion={minVersion ?? "required"}
           onUpdated={handleUpdateSuccess}
-          onFailure={handleFailure}
+          onFailure={handleUpdateFailure}
         />
       );
 
     case "update-available":
       // Same install → reboot-required path as update-required; "Not Now"
       // dismisses and the gate holds the offer back until the next launch.
+      // Failures stay inside the dialog (no install-failure screen), so the
+      // user can always retry or skip.
       return (
         <DriverUpdateRequiredDialog
           mode="optional"
@@ -202,7 +209,6 @@ export function OnboardingSurface({
           bundledVersion={bundledVersion ?? "newer"}
           onLater={dismissAndClear}
           onUpdated={handleUpdateSuccess}
-          onFailure={handleFailure}
         />
       );
 

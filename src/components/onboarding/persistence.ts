@@ -131,6 +131,7 @@ function isValidPersistedScreen(v: unknown): v is OnboardingScreen {
   // tampered the storage to inject e.g. `install-needed`.
   if (!TERMINAL_KINDS.has(obj.kind as OnboardingScreen["kind"])) return false;
   if (obj.kind === "install-failure") {
+    if (obj.retry !== undefined && obj.retry !== "update-required") return false;
     return isValidInstallError(obj.error);
   }
   // update-required has no payload.

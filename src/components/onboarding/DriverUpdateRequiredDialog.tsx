@@ -11,15 +11,19 @@ type Props = {
    * become an active CoreAudio device until the user reboots.
    */
   onUpdated: () => void;
-  onFailure: (err: InstallError) => void;
 } & (
   | {
       /** Installed driver is below `MIN_DRIVER_VERSION`; no way to skip. */
       mode: "required";
       minVersion: string;
+      onFailure: (err: InstallError) => void;
     }
   | {
-      /** Installed driver works, but the app ships a newer one. */
+      /**
+       * Installed driver works, but the app ships a newer one. Failures are
+       * shown inline and the user can retry or skip: an optional update must
+       * never strand them on the blocking install-failure screen.
+       */
       mode: "optional";
       bundledVersion: string;
       onLater: () => void;
@@ -37,12 +41,14 @@ type Props = {
  *   bundled one (a driver fix without an ABI change); the user may defer.
  */
 export function DriverUpdateRequiredDialog(props: Props) {
-  const { installedVersion, onUpdated, onFailure } = props;
+  const { installedVersion, onUpdated } = props;
   const [updating, setUpdating] = useState(false);
+  const [inlineError, setInlineError] = useState<string | null>(null);
 
   const handleUpdate = async () => {
     if (updating) return;
     setUpdating(true);
+    setInlineError(null);
     try {
       await invoke("install_driver");
       onUpdated();
@@ -51,7 +57,12 @@ export function DriverUpdateRequiredDialog(props: Props) {
       if (err.kind === "UserCancelled") {
         return;
       }
-      onFailure(err);
+      if (props.mode === "required") {
+        props.onFailure(err);
+      } else {
+        console.warn("[DriverUpdateRequiredDialog] optional update failed:", err);
+        setInlineError(err.message);
+      }
     } finally {
       setUpdating(false);
     }
@@ -80,6 +91,19 @@ export function DriverUpdateRequiredDialog(props: Props) {
           You'll be asked for your Mac password once to let macOS replace the driver, then
           restart your Mac to finish.
         </p>
+        {inlineError !== null && (
+          <div role="alert" className="mt-3" style={{ color: "var(--color-text-primary)" }}>
+            <p>The driver couldn't be updated. Your current driver still works.</p>
+            {inlineError && (
+              <p
+                className="mt-1 text-xs break-all"
+                style={{ color: "var(--color-text-secondary)" }}
+              >
+                {inlineError}
+              </p>
+            )}
+          </div>
+        )}
       </ModalBody>
       <ModalFooter>
         {props.mode === "optional" && (

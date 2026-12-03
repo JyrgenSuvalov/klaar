@@ -43,9 +43,13 @@ vi.mock("../RebootRequiredDialog", () => ({
 // Failure path renders InstallFailureDialog — stub it so we can detect the
 // transition without depending on its internals.
 vi.mock("../InstallFailureDialog", () => ({
-  InstallFailureDialog: (props: { error: { kind: string; message?: string } }) => (
+  InstallFailureDialog: (props: {
+    error: { kind: string; message?: string };
+    onTryAgain: () => void;
+  }) => (
     <div data-testid="install-failure-dialog">
       <div data-testid="error-kind">{props.error.kind}</div>
+      <button onClick={props.onTryAgain}>Try Again</button>
     </div>
   ),
 }));
@@ -55,7 +59,10 @@ vi.mock("../InstallFailureDialog", () => ({
 // call path.
 
 import { invoke } from "@tauri-apps/api/core";
-import { setRebootPending } from "@/state/onboardingPersistedStore";
+import {
+  setPendingPostInstallApps,
+  setRebootPending,
+} from "@/state/onboardingPersistedStore";
 import { OnboardingSurface } from "../OnboardingSurface";
 
 const invokeMock = invoke as unknown as ReturnType<typeof vi.fn>;
@@ -63,10 +70,15 @@ const setRebootPendingMock = setRebootPending as unknown as ReturnType<
   typeof vi.fn
 >;
 
+const setPendingPostInstallAppsMock = setPendingPostInstallApps as unknown as ReturnType<
+  typeof vi.fn
+>;
+
 beforeEach(() => {
   invokeMock.mockReset();
   setRebootPendingMock.mockReset();
   setRebootPendingMock.mockResolvedValue(undefined);
+  setPendingPostInstallAppsMock.mockClear();
   sessionStorage.clear();
 });
 
@@ -204,6 +216,70 @@ describe("OnboardingSurface — optional driver update", () => {
     expect(setRebootPendingMock).not.toHaveBeenCalled();
   });
 
+  it("a failed optional update stays in the dialog with Not Now and Update Driver available", async () => {
+    invokeMock.mockRejectedValueOnce({ kind: "CopyFailed", message: "disk full" });
+    const onDismiss = vi.fn();
+
+    render(
+      <OnboardingSurface
+        initialScreen={{ kind: "update-available" }}
+        onDismiss={onDismiss}
+        installedVersion="1.0.0"
+        minVersion="1.0.0"
+        bundledVersion="1.0.1"
+      />,
+    );
+
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Update Driver" }));
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain("disk full");
+    });
+    // No blocking failure screen, nothing persisted to resurrect it.
+    expect(screen.queryByTestId("install-failure-dialog")).toBeNull();
+    expect(sessionStorage.getItem("klaar.onboarding.activeScreen")).toBeNull();
+    expect(setRebootPendingMock).not.toHaveBeenCalled();
+
+    // Both ways forward are still there: retry succeeds as an update …
+    invokeMock.mockResolvedValueOnce(undefined);
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Update Driver" }));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("reboot-required-dialog")).toBeDefined();
+    });
+    expect(setRebootPendingMock).toHaveBeenCalledTimes(1);
+    // … and never through the first-install success path.
+    await Promise.resolve();
+    expect(setPendingPostInstallAppsMock).not.toHaveBeenCalled();
+  });
+
+  it("Not Now is still reachable after a failed optional update", async () => {
+    invokeMock.mockRejectedValue({ kind: "CopyFailed", message: "disk full" });
+    const onDismiss = vi.fn();
+
+    render(
+      <OnboardingSurface
+        initialScreen={{ kind: "update-available" }}
+        onDismiss={onDismiss}
+        installedVersion="1.0.0"
+        minVersion="1.0.0"
+        bundledVersion="1.0.1"
+      />,
+    );
+
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Update Driver" }));
+    });
+    await waitFor(() => expect(screen.getByRole("alert")).toBeDefined());
+
+    fireEvent.click(screen.getByRole("button", { name: "Not Now" }));
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(setPendingPostInstallAppsMock).not.toHaveBeenCalled();
+  });
+
   it("the required update has no way to skip it", () => {
     render(
       <OnboardingSurface
@@ -215,5 +291,42 @@ describe("OnboardingSurface — optional driver update", () => {
     );
 
     expect(screen.queryByRole("button", { name: "Not Now" })).toBeNull();
+  });
+});
+
+describe("OnboardingSurface — failed required update", () => {
+  it("Try Again returns to the update screen, and success skips first-install setup", async () => {
+    invokeMock.mockRejectedValueOnce({ kind: "CopyFailed", message: "disk full" });
+
+    render(
+      <OnboardingSurface
+        initialScreen={{ kind: "update-required" }}
+        onDismiss={() => {}}
+        installedVersion="0.9.0"
+        minVersion="1.0.0"
+      />,
+    );
+
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Update Driver" }));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("install-failure-dialog")).toBeDefined();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
+    // Back on the update dialog, not the first-install dialog.
+    expect(screen.getByRole("button", { name: "Update Driver" })).toBeDefined();
+
+    invokeMock.mockResolvedValueOnce(undefined);
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Update Driver" }));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("reboot-required-dialog")).toBeDefined();
+    });
+    expect(setRebootPendingMock).toHaveBeenCalledTimes(1);
+    await Promise.resolve();
+    expect(setPendingPostInstallAppsMock).not.toHaveBeenCalled();
   });
 });
