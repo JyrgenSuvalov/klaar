@@ -156,6 +156,19 @@ mod tests {
         (worker, count)
     }
 
+    /// Wait until `count` reaches `expected` (up to a generous deadline),
+    /// then hold for another debounce window to prove it goes no further.
+    /// A fixed sleep is not enough on a loaded CI runner, where the worker
+    /// thread can be scheduled late.
+    fn assert_settles_at(count: &AtomicUsize, expected: usize) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while count.load(Ordering::SeqCst) < expected && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        thread::sleep(DEBOUNCE + Duration::from_millis(50));
+        assert_eq!(count.load(Ordering::SeqCst), expected);
+    }
+
     #[test]
     fn burst_of_notifies_runs_once() {
         let (worker, count) = counting_worker();
@@ -170,18 +183,16 @@ mod tests {
             eprintln!("inconclusive: notifies spread past the debounce window");
             return;
         }
-        thread::sleep(DEBOUNCE + Duration::from_millis(100));
-        assert_eq!(count.load(Ordering::SeqCst), 1);
+        assert_settles_at(&count, 1);
     }
 
     #[test]
     fn separate_bursts_run_separately() {
         let (worker, count) = counting_worker();
         worker.signal().notify();
-        thread::sleep(DEBOUNCE + Duration::from_millis(100));
+        assert_settles_at(&count, 1);
         worker.signal().notify();
-        thread::sleep(DEBOUNCE + Duration::from_millis(100));
-        assert_eq!(count.load(Ordering::SeqCst), 2);
+        assert_settles_at(&count, 2);
     }
 
     #[test]
