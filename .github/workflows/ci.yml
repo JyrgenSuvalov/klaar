@@ -1,7 +1,10 @@
 name: ci
 
 on:
+  # Draft PRs don't run CI (the jobs below are skipped); marking a PR ready
+  # for review runs it on the PR's final state.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches:
       - main
@@ -18,6 +21,7 @@ concurrency:
 jobs:
   frontend:
     name: frontend
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -52,6 +56,7 @@ jobs:
 
   rust:
     name: rust
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     # The app and the HAL driver link against CoreAudio, so this has to run
     # on macOS.
     runs-on: macos-15
