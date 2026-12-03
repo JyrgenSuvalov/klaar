@@ -204,12 +204,18 @@ mod tests {
         mute.params.set_muted(true);
         let mut buf = vec![1.0_f32; (SR * 0.050) as usize];
         mute.process(&mut buf, SR);
-        assert_eq!(mute.ramp.current, 0.0, "must snap to exact 0.0 after settling");
+        assert_eq!(
+            mute.ramp.current, 0.0,
+            "must snap to exact 0.0 after settling"
+        );
 
         mute.params.set_muted(false);
         let mut buf = vec![1.0_f32; (SR * 0.200) as usize];
         mute.process(&mut buf, SR);
-        assert_eq!(mute.ramp.current, 1.0, "must snap to exact 1.0 after settling");
+        assert_eq!(
+            mute.ramp.current, 1.0,
+            "must snap to exact 1.0 after settling"
+        );
     }
 
     /// Settled unmuted, the stage is a bit-exact pass-through.
@@ -225,7 +231,11 @@ mod tests {
         mute.process(&mut buf, SR);
 
         for (i, (a, b)) in original.iter().zip(buf.iter()).enumerate() {
-            assert_eq!(a.to_bits(), b.to_bits(), "mute stage altered sample {i}: {a} → {b}");
+            assert_eq!(
+                a.to_bits(),
+                b.to_bits(),
+                "mute stage altered sample {i}: {a} → {b}"
+            );
         }
     }
 
@@ -235,7 +245,10 @@ mod tests {
         let initial_on = mute.ramp.coeff_on;
         let mut buf = vec![1.0_f32; 64];
         mute.process(&mut buf, 96_000.0);
-        assert_ne!(mute.ramp.coeff_on, initial_on, "coefficients must follow the sample rate");
+        assert_ne!(
+            mute.ramp.coeff_on, initial_on,
+            "coefficients must follow the sample rate"
+        );
         assert_eq!(mute.ramp.coeff_sr, 96_000.0);
     }
 }

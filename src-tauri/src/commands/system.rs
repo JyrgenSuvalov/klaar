@@ -47,10 +47,7 @@ pub enum RebootError {
 pub async fn request_reboot() -> Result<(), RebootError> {
     let output = tokio::task::spawn_blocking(|| {
         Command::new("osascript")
-            .args([
-                "-e",
-                "tell application \"System Events\" to restart",
-            ])
+            .args(["-e", "tell application \"System Events\" to restart"])
             .output()
     })
     .await
@@ -140,12 +137,11 @@ pub(crate) const LOG_SHOW_ARGS: &[&str] = &[
 /// beyond device names/UIDs and process paths already present in the log.
 #[tauri::command]
 pub async fn collect_coreaudio_diagnostics() -> Result<String, String> {
-    let log_output = tokio::task::spawn_blocking(|| {
-        Command::new("log").args(LOG_SHOW_ARGS).output()
-    })
-    .await
-    .map_err(|e| format!("log show task join failed: {e}"))?
-    .map_err(|e| format!("log show spawn failed: {e}"))?;
+    let log_output =
+        tokio::task::spawn_blocking(|| Command::new("log").args(LOG_SHOW_ARGS).output())
+            .await
+            .map_err(|e| format!("log show task join failed: {e}"))?
+            .map_err(|e| format!("log show spawn failed: {e}"))?;
 
     let stdout = String::from_utf8_lossy(&log_output.stdout);
     let stderr = String::from_utf8_lossy(&log_output.stderr);
@@ -633,10 +629,9 @@ pub fn report_frontend_error(payload: FrontendErrorPayload) -> Result<(), String
         .stack
         .as_deref()
         .map(|s| clamp_field(s, FRONTEND_ERROR_MAX_FIELD_BYTES));
-    let context_json = payload
-        .context
-        .as_ref()
-        .map(|v| serde_json::to_string(v).unwrap_or_else(|e| format!("<context-serialise-error: {e}>")));
+    let context_json = payload.context.as_ref().map(|v| {
+        serde_json::to_string(v).unwrap_or_else(|e| format!("<context-serialise-error: {e}>"))
+    });
     let stack_for_log = stack.as_deref().unwrap_or("<none>");
     let context_for_log = context_json.as_deref().unwrap_or("<none>");
     log::warn!(
@@ -786,8 +781,7 @@ mod tests {
 
     #[test]
     fn reboot_error_osascript_failed_json_shape() {
-        let json =
-            serde_json::to_value(RebootError::OsascriptFailed("boom".to_string())).unwrap();
+        let json = serde_json::to_value(RebootError::OsascriptFailed("boom".to_string())).unwrap();
         assert_eq!(
             json,
             serde_json::json!({ "kind": "OsascriptFailed", "message": "boom" })
@@ -829,7 +823,9 @@ mod tests {
         assert!(json.contains("\"value\":true"));
 
         let parsed: OnboardingPersistedState = serde_json::from_str(&json).unwrap();
-        let rp = parsed.reboot_pending.expect("rebootPending should round-trip");
+        let rp = parsed
+            .reboot_pending
+            .expect("rebootPending should round-trip");
         assert!(rp.value);
         assert_eq!(rp.boot_timestamp, 1_700_000_000);
     }
@@ -921,7 +917,10 @@ mod tests {
     #[test]
     fn engine_flag_is_raised_by_a_pending_record() {
         let state = AudioEngineState::new();
-        assert_eq!(reconcile_engine_reboot_pending(&state, false), (false, false));
+        assert_eq!(
+            reconcile_engine_reboot_pending(&state, false),
+            (false, false)
+        );
         assert!(!state.is_reboot_pending());
         assert_eq!(reconcile_engine_reboot_pending(&state, true), (true, true));
         assert!(state.is_reboot_pending());
@@ -943,7 +942,10 @@ mod tests {
 
         let from_file = resolve_reboot_pending_file(&path, 1_000);
         assert!(!from_file);
-        assert_eq!(reconcile_engine_reboot_pending(&state, from_file), (true, false));
+        assert_eq!(
+            reconcile_engine_reboot_pending(&state, from_file),
+            (true, false)
+        );
         assert!(state.is_reboot_pending());
     }
 
@@ -1027,7 +1029,10 @@ mod tests {
     #[test]
     fn mark_creates_the_file_and_its_directory() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("eu.jyrkki.Klaar").join("onboarding-state.json");
+        let path = dir
+            .path()
+            .join("eu.jyrkki.Klaar")
+            .join("onboarding-state.json");
         mark_reboot_pending_file(&path, 1_000).unwrap();
         assert_eq!(
             read_json(&path),
@@ -1051,10 +1056,7 @@ mod tests {
     /// wiring lives in `lib.rs::run`.
     #[test]
     fn get_app_version_is_a_valid_tauri_command() {
-        fn assert_signature<R: tauri::Runtime>(
-            _f: fn(tauri::AppHandle<R>) -> String,
-        ) {
-        }
+        fn assert_signature<R: tauri::Runtime>(_f: fn(tauri::AppHandle<R>) -> String) {}
         assert_signature::<tauri::Wry>(get_app_version);
     }
 

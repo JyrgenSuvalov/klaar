@@ -1,3 +1,4 @@
+use std::sync::atomic::Ordering;
 /// De-esser processor.
 ///
 /// Architecture: wideband ratio-based gain reduction with bandpass sidechain
@@ -19,10 +20,9 @@
 /// effect is bypassed — so the panel's sidechain meter always shows what the
 /// detector would see. The bypass guard only gates the gain-application step.
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
+use crate::dsp::biquad::{sanitise, BiquadFilter, Coeffs};
 use crate::dsp::params::{DspParams, FilterType};
-use crate::dsp::biquad::{BiquadFilter, Coeffs, sanitise};
 use crate::dsp::units::{db_to_linear, linear_to_db, time_coeff};
 
 pub struct DeEsser {
@@ -76,14 +76,13 @@ impl DeEsser {
     /// Process `buffer` in place at `sample_rate`. Real-time safe: no
     /// allocation, no locks, bounded time.
     pub fn process(&mut self, buffer: &mut [f32], sample_rate: f32) {
-
         // ── Read parameters once per buffer ──────────────────────────────
-        let freq         = self.params.deesser_frequency();
+        let freq = self.params.deesser_frequency();
         let threshold_db = self.params.deesser_threshold();
-        let ratio        = self.params.deesser_ratio().max(1.0);
-        let attack_ms    = self.params.deesser_attack_ms();
-        let release_ms   = self.params.deesser_release_ms();
-        let bypassed     = self.params.bypass_deesser.load(Ordering::Relaxed);
+        let ratio = self.params.deesser_ratio().max(1.0);
+        let attack_ms = self.params.deesser_attack_ms();
+        let release_ms = self.params.deesser_release_ms();
+        let bypassed = self.params.bypass_deesser.load(Ordering::Relaxed);
 
         // ── Update sidechain filter coefficients if frequency changed ────
         if (freq - self.cached_freq).abs() > 0.5 {
@@ -170,7 +169,6 @@ impl DeEsser {
             0.0
         };
     }
-
 }
 
 // ────────────────────────────────────────────────────────────────────────────

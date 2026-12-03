@@ -114,4 +114,3 @@ pub unsafe fn get_property_data(
 
     kAudioHardwareNoError as OSStatus
 }
-

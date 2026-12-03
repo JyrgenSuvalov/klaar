@@ -1,6 +1,6 @@
+use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
-use serde::{Deserialize, Serialize};
 
 use crate::recording_manager::Playback;
 use crate::rt::{AudioRing, HandoffSlot};
@@ -84,7 +84,8 @@ impl AudioEngineState {
     }
 
     pub fn set_output_peak(&self, db: f32) {
-        self.output_level_peak.store(db.to_bits(), Ordering::Relaxed);
+        self.output_level_peak
+            .store(db.to_bits(), Ordering::Relaxed);
     }
 
     /// Store the negotiated sample rate (called when the engine starts).

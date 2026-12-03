@@ -69,8 +69,7 @@ use tokio::sync::{mpsc, Mutex, MutexGuard, RwLock};
 pub const ENABLED: bool = true;
 
 /// Endpoint queried for the latest stable release.
-const RELEASE_URL: &str =
-    "https://api.github.com/repos/JyrgenSuvalov/klaar/releases/latest";
+const RELEASE_URL: &str = "https://api.github.com/repos/JyrgenSuvalov/klaar/releases/latest";
 
 /// Connect + read timeout for the network call. Aborts a stuck check rather
 /// than waiting indefinitely; background-check failures are silent anyway.
@@ -131,12 +130,23 @@ const USER_AGENT: &str = "klaar-app-update-check (eu.jyrkki.Klaar)";
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum UpdateStatus {
     Idle,
-    Checking { manual: bool },
-    UpToDate { checked_at: String },
-    Available { tag: String, url: String, checked_at: String },
+    Checking {
+        manual: bool,
+    },
+    UpToDate {
+        checked_at: String,
+    },
+    Available {
+        tag: String,
+        url: String,
+        checked_at: String,
+    },
     /// Inner field is named `error` on the wire (not `kind`) to avoid
     /// colliding with the outer `#[serde(tag = "kind")]` discriminator.
-    Error { error: ErrorKind, checked_at: String },
+    Error {
+        error: ErrorKind,
+        checked_at: String,
+    },
 }
 
 /// Why an update check failed. Kept narrow so the frontend and the tray can
@@ -245,10 +255,8 @@ fn write_cache<R: Runtime>(app: &AppHandle<R>, cache: &UpdateCacheV2) {
 /// fails to parse.
 pub fn is_newer_than(candidate: &str, current: &str) -> Result<bool, ErrorKind> {
     let strip = |s: &str| s.strip_prefix('v').unwrap_or(s).to_string();
-    let cand =
-        semver::Version::parse(&strip(candidate)).map_err(|_| ErrorKind::Parse)?;
-    let curr =
-        semver::Version::parse(&strip(current)).map_err(|_| ErrorKind::Parse)?;
+    let cand = semver::Version::parse(&strip(candidate)).map_err(|_| ErrorKind::Parse)?;
+    let curr = semver::Version::parse(&strip(current)).map_err(|_| ErrorKind::Parse)?;
     Ok(cand > curr)
 }
 
@@ -423,9 +431,15 @@ fn resolve_fetch(
     let failure = |error: ErrorKind| {
         let status = match cached_newer_release(cache, current_version) {
             Some(available) if !manual => available,
-            _ => UpdateStatus::Error { error, checked_at: now.to_string() },
+            _ => UpdateStatus::Error {
+                error,
+                checked_at: now.to_string(),
+            },
         };
-        FetchOutcome { status, cache: None }
+        FetchOutcome {
+            status,
+            cache: None,
+        }
     };
 
     let release = match result {
@@ -455,17 +469,30 @@ fn resolve_fetch(
     new_cache.latest_tag = Some(tag.clone());
     new_cache.latest_url = Some(url.clone());
     let status = if newer {
-        UpdateStatus::Available { tag, url, checked_at: now.to_string() }
+        UpdateStatus::Available {
+            tag,
+            url,
+            checked_at: now.to_string(),
+        }
     } else {
-        UpdateStatus::UpToDate { checked_at: now.to_string() }
+        UpdateStatus::UpToDate {
+            checked_at: now.to_string(),
+        }
     };
-    FetchOutcome { status, cache: Some(new_cache) }
+    FetchOutcome {
+        status,
+        cache: Some(new_cache),
+    }
 }
 
 /// True iff a check's terminal state is transient manual feedback that
 /// should auto-revert. `Available` is sticky.
 fn needs_manual_revert(manual: bool, status: &UpdateStatus) -> bool {
-    manual && matches!(status, UpdateStatus::UpToDate { .. } | UpdateStatus::Error { .. })
+    manual
+        && matches!(
+            status,
+            UpdateStatus::UpToDate { .. } | UpdateStatus::Error { .. }
+        )
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -516,7 +543,10 @@ struct Schedule {
 
 impl Schedule {
     fn new(timing: TriggerTiming) -> Self {
-        Self { timing, retry: None }
+        Self {
+            timing,
+            retry: None,
+        }
     }
 
     /// After a check: the periodic interval, or after a failed fetch the
@@ -648,7 +678,10 @@ impl HandleInner {
         self.last_manual_terminal
             .store(tray_manual_terminal, Ordering::Release);
         let token = self.state_token.fetch_add(1, Ordering::AcqRel) + 1;
-        Some(Committed { token, manual_result_event })
+        Some(Committed {
+            token,
+            manual_result_event,
+        })
     }
 
     /// Commit `next` (see [`Self::commit`]), broadcast it and ask the tray to
@@ -873,13 +906,17 @@ pub fn register<R: Runtime>(app: &AppHandle<R>) {
     let (wake_tx, wake_rx) = mpsc::unbounded_channel();
     {
         let app = app.clone();
-        tauri::async_runtime::spawn(run_background_triggers(TRIGGER_TIMING, wake_rx, move || {
-            let app = app.clone();
-            async move {
-                let handle = app.state::<UpdateCheckHandle>();
-                handle.check(&app, false).await
-            }
-        }));
+        tauri::async_runtime::spawn(run_background_triggers(
+            TRIGGER_TIMING,
+            wake_rx,
+            move || {
+                let app = app.clone();
+                async move {
+                    let handle = app.state::<UpdateCheckHandle>();
+                    handle.check(&app, false).await
+                }
+            },
+        ));
     }
 
     // T3: NSWorkspace wake observer (macOS only).
@@ -1080,17 +1117,26 @@ mod tests {
 
     #[test]
     fn cache_is_fresh_returns_true_within_ttl() {
-        assert!(cache_is_fresh(&cache_checked(chrono::Duration::hours(1)), t0()));
+        assert!(cache_is_fresh(
+            &cache_checked(chrono::Duration::hours(1)),
+            t0()
+        ));
     }
 
     #[test]
     fn cache_is_fresh_returns_false_after_ttl() {
-        assert!(!cache_is_fresh(&cache_checked(chrono::Duration::hours(25)), t0()));
+        assert!(!cache_is_fresh(
+            &cache_checked(chrono::Duration::hours(25)),
+            t0()
+        ));
     }
 
     #[test]
     fn cache_is_fresh_returns_false_for_future_timestamp() {
-        assert!(!cache_is_fresh(&cache_checked(chrono::Duration::hours(-1)), t0()));
+        assert!(!cache_is_fresh(
+            &cache_checked(chrono::Duration::hours(-1)),
+            t0()
+        ));
     }
 
     // ────────── plan_check (freshness gate, T1/T3/periodic vs T5) ──────────
@@ -1128,14 +1174,23 @@ mod tests {
     #[test]
     fn plan_fetches_when_forced_even_if_fresh() {
         let cache = cache_with_tag("v1.3.0", chrono::Duration::hours(1));
-        assert_eq!(plan_check(&cache, true, false, CURRENT, t0()), CheckPlan::Fetch);
-        assert_eq!(plan_check(&cache, true, true, CURRENT, t0()), CheckPlan::Fetch);
+        assert_eq!(
+            plan_check(&cache, true, false, CURRENT, t0()),
+            CheckPlan::Fetch
+        );
+        assert_eq!(
+            plan_check(&cache, true, true, CURRENT, t0()),
+            CheckPlan::Fetch
+        );
     }
 
     #[test]
     fn plan_fetches_when_cache_stale_or_missing() {
         let stale = cache_with_tag("v1.3.0", chrono::Duration::hours(48));
-        assert_eq!(plan_check(&stale, false, false, CURRENT, t0()), CheckPlan::Fetch);
+        assert_eq!(
+            plan_check(&stale, false, false, CURRENT, t0()),
+            CheckPlan::Fetch
+        );
         assert_eq!(
             plan_check(&UpdateCacheV2::default(), false, false, CURRENT, t0()),
             CheckPlan::Fetch
@@ -1145,7 +1200,10 @@ mod tests {
     #[test]
     fn plan_leaves_manual_feedback_alone_when_cache_fresh() {
         let cache = cache_with_tag("v1.3.0", chrono::Duration::hours(1));
-        assert_eq!(plan_check(&cache, false, true, CURRENT, t0()), CheckPlan::Skip);
+        assert_eq!(
+            plan_check(&cache, false, true, CURRENT, t0()),
+            CheckPlan::Skip
+        );
     }
 
     #[test]
@@ -1161,7 +1219,10 @@ mod tests {
             &t0().to_rfc3339(),
             false,
         );
-        assert_eq!(outcome.cache, None, "a failed fetch must not touch the cache");
+        assert_eq!(
+            outcome.cache, None,
+            "a failed fetch must not touch the cache"
+        );
         let cache_after = outcome.cache.unwrap_or(stale);
         let one_minute_later = t0() + chrono::Duration::minutes(1);
         assert_eq!(
@@ -1223,7 +1284,12 @@ mod tests {
             NOW,
             false,
         );
-        assert_eq!(outcome.status, UpdateStatus::UpToDate { checked_at: NOW.into() });
+        assert_eq!(
+            outcome.status,
+            UpdateStatus::UpToDate {
+                checked_at: NOW.into()
+            }
+        );
         let cache = outcome.cache.expect("success writes the cache");
         assert_eq!(cache.latest_tag.as_deref(), Some("v1.3.0"));
     }
@@ -1248,20 +1314,37 @@ mod tests {
             NOW,
             false,
         );
-        let cache = outcome.cache.expect("a successful fetch refreshes the cache");
+        let cache = outcome
+            .cache
+            .expect("a successful fetch refreshes the cache");
         assert_eq!(cache.last_checked_at, NOW);
         assert_eq!(cache.latest_tag.as_deref(), Some("v1.3.0"));
         // State reflects the cache: v1.3.0 == current → UpToDate.
-        assert_eq!(outcome.status, UpdateStatus::UpToDate { checked_at: NOW.into() });
+        assert_eq!(
+            outcome.status,
+            UpdateStatus::UpToDate {
+                checked_at: NOW.into()
+            }
+        );
     }
 
     #[test]
     fn draft_and_tagless_releases_do_not_seed_cache_tag() {
-        for r in [release(Some("v1.4.0"), false, true), release(None, false, false)] {
+        for r in [
+            release(Some("v1.4.0"), false, true),
+            release(None, false, false),
+        ] {
             let outcome = resolve_fetch(Ok(r), &UpdateCacheV2::default(), CURRENT, NOW, false);
-            let cache = outcome.cache.expect("a successful fetch refreshes the cache");
+            let cache = outcome
+                .cache
+                .expect("a successful fetch refreshes the cache");
             assert!(cache.latest_tag.is_none());
-            assert_eq!(outcome.status, UpdateStatus::UpToDate { checked_at: NOW.into() });
+            assert_eq!(
+                outcome.status,
+                UpdateStatus::UpToDate {
+                    checked_at: NOW.into()
+                }
+            );
         }
     }
 
@@ -1296,7 +1379,10 @@ mod tests {
         );
         assert_eq!(
             outcome.status,
-            UpdateStatus::Error { error: ErrorKind::Parse, checked_at: NOW.into() }
+            UpdateStatus::Error {
+                error: ErrorKind::Parse,
+                checked_at: NOW.into()
+            }
         );
         assert_eq!(outcome.cache, None);
     }
@@ -1309,7 +1395,10 @@ mod tests {
                 assert_eq!(outcome.cache, None);
                 assert_eq!(
                     outcome.status,
-                    UpdateStatus::Error { error: kind, checked_at: NOW.into() }
+                    UpdateStatus::Error {
+                        error: kind,
+                        checked_at: NOW.into()
+                    }
                 );
             }
         }
@@ -1335,17 +1424,31 @@ mod tests {
 
         // A manual check reports the failure; its revert restores Available.
         let manual = resolve_fetch(Err(ErrorKind::Network), &cache, CURRENT, NOW, true);
-        assert!(matches!(manual.status, UpdateStatus::Error { error: ErrorKind::Network, .. }));
+        assert!(matches!(
+            manual.status,
+            UpdateStatus::Error {
+                error: ErrorKind::Network,
+                ..
+            }
+        ));
     }
 
     // ────────── manual auto-revert ──────────
 
     #[test]
     fn only_manual_up_to_date_and_error_revert() {
-        assert!(needs_manual_revert(true, &UpdateStatus::UpToDate { checked_at: NOW.into() }));
         assert!(needs_manual_revert(
             true,
-            &UpdateStatus::Error { error: ErrorKind::Network, checked_at: NOW.into() }
+            &UpdateStatus::UpToDate {
+                checked_at: NOW.into()
+            }
+        ));
+        assert!(needs_manual_revert(
+            true,
+            &UpdateStatus::Error {
+                error: ErrorKind::Network,
+                checked_at: NOW.into()
+            }
         ));
         assert!(!needs_manual_revert(
             true,
@@ -1355,7 +1458,12 @@ mod tests {
                 checked_at: NOW.into()
             }
         ));
-        assert!(!needs_manual_revert(false, &UpdateStatus::UpToDate { checked_at: NOW.into() }));
+        assert!(!needs_manual_revert(
+            false,
+            &UpdateStatus::UpToDate {
+                checked_at: NOW.into()
+            }
+        ));
     }
 
     #[test]
@@ -1374,7 +1482,10 @@ mod tests {
             }
         );
         assert_eq!(resting_state(&prior_cache(), CURRENT), UpdateStatus::Idle);
-        assert_eq!(resting_state(&UpdateCacheV2::default(), CURRENT), UpdateStatus::Idle);
+        assert_eq!(
+            resting_state(&UpdateCacheV2::default(), CURRENT),
+            UpdateStatus::Idle
+        );
         let garbage = UpdateCacheV2 {
             latest_tag: Some("nightly".into()),
             ..newer
@@ -1400,7 +1511,13 @@ mod tests {
         assert!(!checking.manual_result_event);
 
         let terminal = inner
-            .commit(&mut state, UpdateStatus::UpToDate { checked_at: NOW.into() }, None)
+            .commit(
+                &mut state,
+                UpdateStatus::UpToDate {
+                    checked_at: NOW.into(),
+                },
+                None,
+            )
             .unwrap();
         assert!(terminal.manual_result_event);
         assert_eq!(terminal.token, checking.token + 1);
@@ -1422,12 +1539,21 @@ mod tests {
 
         inner.commit(&mut state, UpdateStatus::Checking { manual: true }, None);
         let terminal = inner
-            .commit(&mut state, UpdateStatus::UpToDate { checked_at: NOW.into() }, None)
+            .commit(
+                &mut state,
+                UpdateStatus::UpToDate {
+                    checked_at: NOW.into(),
+                },
+                None,
+            )
             .unwrap();
         // A new check starts before the revert timer fires.
         inner.commit(&mut state, UpdateStatus::Checking { manual: true }, None);
 
-        assert_eq!(inner.commit(&mut state, UpdateStatus::Idle, Some(terminal.token)), None);
+        assert_eq!(
+            inner.commit(&mut state, UpdateStatus::Idle, Some(terminal.token)),
+            None
+        );
         assert_eq!(*state, UpdateStatus::Checking { manual: true });
     }
 
@@ -1496,12 +1622,19 @@ mod tests {
                 let runs = runs.clone();
                 tokio::spawn(run_background_triggers(timing, rx, move || {
                     let mut runs = runs.lock().unwrap();
-                    let outcome = outcomes.get(runs.len()).copied().unwrap_or(CheckOutcome::Settled);
+                    let outcome = outcomes
+                        .get(runs.len())
+                        .copied()
+                        .unwrap_or(CheckOutcome::Settled);
                     runs.push(Instant::now());
                     async move { outcome }
                 }))
             };
-            Self { runs, wakes: Some(tx), task }
+            Self {
+                runs,
+                wakes: Some(tx),
+                task,
+            }
         }
 
         fn wake(&self) {
@@ -1519,7 +1652,11 @@ mod tests {
                 if runs.len() >= n {
                     return runs;
                 }
-                assert!(Instant::now() < deadline, "only {} of {n} checks ran", runs.len());
+                assert!(
+                    Instant::now() < deadline,
+                    "only {} of {n} checks ran",
+                    runs.len()
+                );
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         }
@@ -1559,7 +1696,10 @@ mod tests {
         let woke_at = Instant::now();
         h.wake();
         let runs = h.wait_for_runs(1).await;
-        assert!(runs[0] - woke_at >= timing.wake_delay, "check ran before the wake delay");
+        assert!(
+            runs[0] - woke_at >= timing.wake_delay,
+            "check ran before the wake delay"
+        );
     }
 
     #[tokio::test]
@@ -1629,7 +1769,10 @@ mod tests {
         // from the retry backoff.
         let runs = h.wait_for_runs(3).await;
         assert!(runs[1] - runs[0] >= timing.retry_initial);
-        assert!(runs[2] - runs[1] >= timing.retry_initial * 2, "backoff doubles");
+        assert!(
+            runs[2] - runs[1] >= timing.retry_initial * 2,
+            "backoff doubles"
+        );
 
         // The third run settles: back to the (hour-long) periodic interval.
         tokio::time::sleep(timing.retry_initial * 8).await;

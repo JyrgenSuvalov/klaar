@@ -129,7 +129,9 @@ fn read_bundle_version(bundle: &Path) -> Option<String> {
     let plist_path = bundle.join("Contents").join("Info.plist");
     let value = plist::Value::from_file(&plist_path).ok()?;
     let dict = value.as_dictionary()?;
-    dict.get("CFBundleVersion")?.as_string().map(|s| s.to_string())
+    dict.get("CFBundleVersion")?
+        .as_string()
+        .map(|s| s.to_string())
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -146,16 +148,17 @@ fn read_bundle_version(bundle: &Path) -> Option<String> {
 /// activated by a system reboot, surfaced via the `reboot-required` onboarding
 /// screen.
 #[tauri::command]
-pub async fn install_driver<R: Runtime>(
-    app_handle: AppHandle<R>,
-) -> Result<(), InstallError> {
+pub async fn install_driver<R: Runtime>(app_handle: AppHandle<R>) -> Result<(), InstallError> {
     // Resolve the embedded driver bundle from app Resources.
     let source: PathBuf = app_handle
         .path()
         .resolve("resources/Klaar.driver", BaseDirectory::Resource)
         .map_err(|e| InstallError::CopyFailed(format!("resource resolve failed: {e}")))?;
 
-    log::info!("install_driver: resolved source bundle = {}", source.display());
+    log::info!(
+        "install_driver: resolved source bundle = {}",
+        source.display()
+    );
     if !source.exists() {
         return Err(InstallError::CopyFailed(format!(
             "driver bundle not found at {}. Is the driver staged into src-tauri/resources/? \

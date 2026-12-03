@@ -80,7 +80,11 @@ mod tests {
 
     #[test]
     fn time_coeff_is_one_pole_and_guards_zero() {
-        assert_abs_diff_eq!(time_coeff(10.0, 48_000.0), (-1.0f32 / 480.0).exp(), epsilon = 1e-9);
+        assert_abs_diff_eq!(
+            time_coeff(10.0, 48_000.0),
+            (-1.0f32 / 480.0).exp(),
+            epsilon = 1e-9
+        );
         // τ below 1 µs (zero included) is treated as 1 µs instead of dividing by zero.
         let floor = (-1.0f32 / (1e-6 * 48_000.0)).exp();
         assert_eq!(time_coeff(0.0, 48_000.0), floor);

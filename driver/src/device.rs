@@ -103,9 +103,7 @@ pub unsafe fn get_property_data_size(
         kAudioDevicePropertyDeviceCanBeDefaultSystemDevice => mem::size_of::<u32>() as u32,
         kAudioDevicePropertyLatency => mem::size_of::<u32>() as u32,
         kAudioDevicePropertySafetyOffset => mem::size_of::<u32>() as u32,
-        kAudioDevicePropertyStreams => {
-            mem::size_of_val(streams_for_scope(addr.mScope)) as u32
-        }
+        kAudioDevicePropertyStreams => mem::size_of_val(streams_for_scope(addr.mScope)) as u32,
         kAudioDevicePropertyNominalSampleRate => mem::size_of::<f64>() as u32,
         kAudioDevicePropertyAvailableNominalSampleRates => {
             (constants::SUPPORTED_SAMPLE_RATES.len() * mem::size_of::<AudioValueRange>()) as u32
@@ -296,7 +294,11 @@ pub unsafe fn get_property_data(
             if in_data_size < needed {
                 return kAudioHardwareBadPropertySizeError as OSStatus;
             }
-            ptr::copy_nonoverlapping(streams.as_ptr(), out_data as *mut AudioObjectID, streams.len());
+            ptr::copy_nonoverlapping(
+                streams.as_ptr(),
+                out_data as *mut AudioObjectID,
+                streams.len(),
+            );
             *out_data_size = needed;
         }
 

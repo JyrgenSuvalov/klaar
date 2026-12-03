@@ -102,8 +102,7 @@ pub fn get_mute_state(handle: State<'_, EngineHandle>) -> Result<bool, String> {
 /// invalid keycode, kernel resource exhaustion) — and in those cases
 /// "another app" is the wrong story. Verified empirically with Hammerspoon
 /// holding ⌃⇧M: Klaar's `register()` returned `Ok(())` and no banner appeared.
-pub const HOTKEY_WARNING_MESSAGE: &str =
-    "Couldn't register ⌃⇧M — the mute button still works.";
+pub const HOTKEY_WARNING_MESSAGE: &str = "Couldn't register ⌃⇧M — the mute button still works.";
 
 /// Read-and-clear the hotkey-registration warning flag. Returns
 /// `Some(message)` once if the registration failed at startup, then `None`
@@ -117,7 +116,8 @@ pub fn get_hotkey_warning(handle: State<'_, EngineHandle>) -> Result<Option<&'st
 }
 
 fn take_hotkey_warning(flag: &AtomicBool) -> Option<&'static str> {
-    flag.swap(false, Ordering::AcqRel).then_some(HOTKEY_WARNING_MESSAGE)
+    flag.swap(false, Ordering::AcqRel)
+        .then_some(HOTKEY_WARNING_MESSAGE)
 }
 
 // ────────────────────────────────────────────────────────────────────────────

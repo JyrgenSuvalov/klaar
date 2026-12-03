@@ -7,15 +7,16 @@
 /// Bypass flags live in `DspParams` so the audio callback and command handlers
 /// both access them without any mutex — pure atomic reads/writes.
 pub mod biquad;
-#[cfg(test)] pub mod chain_tests;
+#[cfg(test)]
+pub mod chain_tests;
 pub mod compressor;
 pub mod deesser;
 pub mod limiter;
 pub mod mute;
 pub mod noise_gate;
 pub mod param_table;
-pub mod params;
 pub mod parametric_eq;
+pub mod params;
 pub mod spectrum;
 pub mod units;
 

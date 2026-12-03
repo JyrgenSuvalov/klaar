@@ -88,19 +88,16 @@ fn ensure_visible<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::err
 fn build_main_window<R: Runtime>(
     app: &AppHandle<R>,
 ) -> Result<WebviewWindow<R>, Box<dyn std::error::Error>> {
-    let window = WebviewWindowBuilder::new(
-        app,
-        MAIN_WINDOW_LABEL,
-        WebviewUrl::App("index.html".into()),
-    )
-    .title(WINDOW_TITLE)
-    .inner_size(WINDOW_DEFAULT_WIDTH, WINDOW_DEFAULT_HEIGHT)
-    .min_inner_size(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)
-    .resizable(true)
-    .decorations(true)
-    // We explicitly `show()` after creation so the unstyled-flash window
-    // doesn't appear before the webview is ready.
-    .visible(false)
-    .build()?;
+    let window =
+        WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App("index.html".into()))
+            .title(WINDOW_TITLE)
+            .inner_size(WINDOW_DEFAULT_WIDTH, WINDOW_DEFAULT_HEIGHT)
+            .min_inner_size(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)
+            .resizable(true)
+            .decorations(true)
+            // We explicitly `show()` after creation so the unstyled-flash window
+            // doesn't appear before the webview is ready.
+            .visible(false)
+            .build()?;
     Ok(window)
 }

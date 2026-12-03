@@ -46,21 +46,33 @@ mod tests {
     #[test]
     fn serialises_with_the_frontend_kinds() {
         let cases = [
-            (EngineError::MicrophonePermissionDenied, json!({ "kind": "microphone_permission_denied" })),
+            (
+                EngineError::MicrophonePermissionDenied,
+                json!({ "kind": "microphone_permission_denied" }),
+            ),
             (
                 EngineError::MicrophonePermissionDeniedPersistent,
                 json!({ "kind": "microphone_permission_denied_persistent" }),
             ),
-            (EngineError::DriverMissing, json!({ "kind": "driver_missing" })),
+            (
+                EngineError::DriverMissing,
+                json!({ "kind": "driver_missing" }),
+            ),
             (
                 EngineError::SampleRateMismatch("input 44100 Hz ≠ output 48000 Hz".into()),
                 json!({ "kind": "sample_rate_mismatch", "message": "input 44100 Hz ≠ output 48000 Hz" }),
             ),
-            (EngineError::Generic("boom".into()), json!({ "kind": "generic", "message": "boom" })),
+            (
+                EngineError::Generic("boom".into()),
+                json!({ "kind": "generic", "message": "boom" }),
+            ),
         ];
         for (error, expected) in cases {
             assert_eq!(serde_json::to_value(&error).unwrap(), expected);
-            assert_eq!(serde_json::from_value::<EngineError>(expected).unwrap(), error);
+            assert_eq!(
+                serde_json::from_value::<EngineError>(expected).unwrap(),
+                error
+            );
         }
     }
 

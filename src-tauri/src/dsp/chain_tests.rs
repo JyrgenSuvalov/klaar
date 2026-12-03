@@ -5,17 +5,17 @@
 /// - Full-chain integration tests with known signals.
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
     use proptest::prelude::*;
+    use std::sync::Arc;
 
-    use crate::dsp::params::DspParams;
-    use crate::dsp::ProcessorChain;
+    use crate::dsp::compressor::Compressor;
+    use crate::dsp::deesser::DeEsser;
+    use crate::dsp::limiter::Limiter;
     use crate::dsp::noise_gate::NoiseGate;
     use crate::dsp::parametric_eq::ParametricEq;
-    use crate::dsp::deesser::DeEsser;
-    use crate::dsp::compressor::Compressor;
-    use crate::dsp::limiter::Limiter;
+    use crate::dsp::params::DspParams;
     use crate::dsp::params::FilterType;
+    use crate::dsp::ProcessorChain;
 
     const SR: f32 = 48000.0;
 
@@ -219,9 +219,15 @@ mod tests {
             band.gain.store(0.0f32.to_bits(), Ordering::Relaxed);
         }
         params.eq_bands[3].set_filter_type(FilterType::Bell);
-        params.eq_bands[3].frequency.store(1000.0f32.to_bits(), Ordering::Relaxed);
-        params.eq_bands[3].gain.store(3.0f32.to_bits(), Ordering::Relaxed);
-        params.eq_bands[3].q.store(2.0f32.to_bits(), Ordering::Relaxed);
+        params.eq_bands[3]
+            .frequency
+            .store(1000.0f32.to_bits(), Ordering::Relaxed);
+        params.eq_bands[3]
+            .gain
+            .store(3.0f32.to_bits(), Ordering::Relaxed);
+        params.eq_bands[3]
+            .q
+            .store(2.0f32.to_bits(), Ordering::Relaxed);
 
         // De-esser: effectively inactive (threshold 0 dB, signal below sidechain band)
         DspParams::set_f32(&params.deesser_threshold, 0.0);
@@ -255,7 +261,9 @@ mod tests {
         for (i, &s) in buf.iter().enumerate() {
             assert!(
                 s.abs() <= ceiling_linear + 1e-5,
-                "Sample {i} exceeds limiter ceiling: {:.6} > {:.6}", s.abs(), ceiling_linear
+                "Sample {i} exceeds limiter ceiling: {:.6} > {:.6}",
+                s.abs(),
+                ceiling_linear
             );
         }
 
@@ -275,7 +283,7 @@ mod tests {
         // (EQ adds +3 dB at 1 kHz → -6 + 3 = -3 dB before compressor → compressor acts)
         let out_db = to_db(out_rms);
         let eq_only_db = -6.0 + 3.0; // what EQ alone would produce ≈ -3 dB
-        // Compressor + limiter should bring it below that
+                                     // Compressor + limiter should bring it below that
         assert!(
             out_db < eq_only_db,
             "Compressor should reduce level below EQ output: got {out_db:.2} dB vs {eq_only_db:.2} dB"
@@ -288,7 +296,7 @@ mod tests {
         // if it were active, then bypass it and verify output == input sample-for-sample.
         let params = Arc::new(DspParams::new());
         DspParams::set_f32(&params.comp_threshold, -60.0); // trigger on everything
-        DspParams::set_f32(&params.comp_ratio, 20.0);       // extreme ratio
+        DspParams::set_f32(&params.comp_ratio, 20.0); // extreme ratio
         DspParams::set_f32(&params.comp_makeup, 0.0);
 
         // Bypass every processor in the chain
@@ -326,10 +334,18 @@ mod tests {
         DspParams::set_f32(&params.gate_release, 1.0);
 
         // Bypass all other effects — test gate in isolation
-        params.bypass_eq.store(true, std::sync::atomic::Ordering::Relaxed);
-        params.bypass_deesser.store(true, std::sync::atomic::Ordering::Relaxed);
-        params.bypass_compressor.store(true, std::sync::atomic::Ordering::Relaxed);
-        params.bypass_limiter.store(true, std::sync::atomic::Ordering::Relaxed);
+        params
+            .bypass_eq
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        params
+            .bypass_deesser
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        params
+            .bypass_compressor
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        params
+            .bypass_limiter
+            .store(true, std::sync::atomic::Ordering::Relaxed);
 
         let mut chain = ProcessorChain::new(params);
 

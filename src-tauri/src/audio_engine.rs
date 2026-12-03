@@ -19,11 +19,11 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use crate::device_manager::{get_device_id_by_uid, get_device_sample_rate_by_uid};
+use crate::dsp::mute::{GainRamp, MuteStage};
+use crate::dsp::spectrum::{create_spectrum_pair, SpectrumReader};
+use crate::dsp::{DspParams, ProcessorChain};
 use crate::engine_error::EngineError;
 use crate::engine_state::AudioEngineState;
-use crate::dsp::mute::{GainRamp, MuteStage};
-use crate::dsp::{DspParams, ProcessorChain};
-use crate::dsp::spectrum::{create_spectrum_pair, SpectrumReader};
 use crate::recording_manager::ClipBlock;
 use crate::rt::{ClockBridge, DriftReader, BRIDGE_CAPACITY};
 
@@ -74,7 +74,11 @@ impl AudioEngine {
     /// Start passthrough between `input_uid` and `output_uid`.
     ///
     /// Returns a typed `Err` on failure; the error is forwarded to the frontend.
-    pub fn start(&mut self, input_uid: &str, output_uid: &str) -> Result<SpectrumReader, EngineError> {
+    pub fn start(
+        &mut self,
+        input_uid: &str,
+        output_uid: &str,
+    ) -> Result<SpectrumReader, EngineError> {
         // Always stop cleanly before (re-)starting
         self.stop();
 
@@ -126,10 +130,8 @@ impl AudioEngine {
             .map_err(|e| format!("set input stream format: {e}"))?;
 
         // ── Output AudioUnit ───────────────────────────────────────────────
-        let mut output_au =
-            audio_unit_from_device_id(output_id, false).map_err(|e| {
-                format!("Failed to open output device: {e}")
-            })?;
+        let mut output_au = audio_unit_from_device_id(output_id, false)
+            .map_err(|e| format!("Failed to open output device: {e}"))?;
 
         let asbd = stream_format.to_asbd();
         output_au
@@ -383,7 +385,13 @@ impl OutputRenderer {
     /// Real-time safe.
     #[inline]
     pub(crate) fn render(&mut self, out: &mut [f32]) {
-        let Self { state, chain, mute, listen_back_fade: fade, sample_rate } = self;
+        let Self {
+            state,
+            chain,
+            mute,
+            listen_back_fade: fade,
+            sample_rate,
+        } = self;
         let sr = *sample_rate;
         let processing = state.processing_enabled.load(Ordering::Relaxed);
 
@@ -414,7 +422,9 @@ impl OutputRenderer {
                 // Headphones are behind; hold the clip and the call silent.
                 out.fill(0.0);
             }
-            Some(ClipBlock::Waiting) => render_live(chain, mute, fade, state, out, processing, sr, 0.0),
+            Some(ClipBlock::Waiting) => {
+                render_live(chain, mute, fade, state, out, processing, sr, 0.0)
+            }
             Some(ClipBlock::Exhausted) | None => {
                 render_live(chain, mute, fade, state, out, processing, sr, 1.0)
             }
@@ -455,19 +465,43 @@ fn run_chain(
 ) {
     if processing {
         chain.process(buf, sr);
-        state.gate_reduction.store(chain.noise_gate.last_gain_reduction_db.to_bits(), Ordering::Relaxed);
-        state.deesser_reduction.store(chain.deesser.last_gain_reduction_db.to_bits(), Ordering::Relaxed);
-        state.deesser_sidechain_db.store(chain.deesser.last_sidechain_db.to_bits(), Ordering::Relaxed);
-        state.comp_reduction.store(chain.compressor.last_gain_reduction_db.to_bits(), Ordering::Relaxed);
-        state.limiter_reduction.store(chain.limiter.last_gain_reduction_db.to_bits(), Ordering::Relaxed);
+        state.gate_reduction.store(
+            chain.noise_gate.last_gain_reduction_db.to_bits(),
+            Ordering::Relaxed,
+        );
+        state.deesser_reduction.store(
+            chain.deesser.last_gain_reduction_db.to_bits(),
+            Ordering::Relaxed,
+        );
+        state
+            .deesser_sidechain_db
+            .store(chain.deesser.last_sidechain_db.to_bits(), Ordering::Relaxed);
+        state.comp_reduction.store(
+            chain.compressor.last_gain_reduction_db.to_bits(),
+            Ordering::Relaxed,
+        );
+        state.limiter_reduction.store(
+            chain.limiter.last_gain_reduction_db.to_bits(),
+            Ordering::Relaxed,
+        );
     } else {
         // Passthrough: zero out meters. Sidechain meter sits at the silence
         // floor since the chain didn't run.
-        state.gate_reduction.store(0.0f32.to_bits(), Ordering::Relaxed);
-        state.deesser_reduction.store(0.0f32.to_bits(), Ordering::Relaxed);
-        state.deesser_sidechain_db.store(METER_FLOOR_DB.to_bits(), Ordering::Relaxed);
-        state.comp_reduction.store(0.0f32.to_bits(), Ordering::Relaxed);
-        state.limiter_reduction.store(0.0f32.to_bits(), Ordering::Relaxed);
+        state
+            .gate_reduction
+            .store(0.0f32.to_bits(), Ordering::Relaxed);
+        state
+            .deesser_reduction
+            .store(0.0f32.to_bits(), Ordering::Relaxed);
+        state
+            .deesser_sidechain_db
+            .store(METER_FLOOR_DB.to_bits(), Ordering::Relaxed);
+        state
+            .comp_reduction
+            .store(0.0f32.to_bits(), Ordering::Relaxed);
+        state
+            .limiter_reduction
+            .store(0.0f32.to_bits(), Ordering::Relaxed);
     }
 }
 
@@ -496,7 +530,9 @@ mod tests {
     impl Rig {
         fn new(processing: bool) -> Self {
             let state = Arc::new(AudioEngineState::new());
-            state.processing_enabled.store(processing, Ordering::Relaxed);
+            state
+                .processing_enabled
+                .store(processing, Ordering::Relaxed);
             let params = Arc::new(DspParams::new());
             let renderer = OutputRenderer::new(
                 state.clone(),
@@ -504,7 +540,11 @@ mod tests {
                 MuteStage::new(params.clone(), SR),
                 SR,
             );
-            Self { state, params, renderer }
+            Self {
+                state,
+                params,
+                renderer,
+            }
         }
 
         /// Render one mic block into one output block of the same size.
@@ -548,7 +588,11 @@ mod tests {
         for _ in 0..10 {
             out = rig.render(&vec![0.5; BLOCK]);
         }
-        assert!(out.iter().all(|&s| s == 0.0), "muted output not silent: {:?}", &out[..4]);
+        assert!(
+            out.iter().all(|&s| s == 0.0),
+            "muted output not silent: {:?}",
+            &out[..4]
+        );
     }
 
     #[test]
@@ -621,14 +665,28 @@ mod tests {
         while !rig.renderer.listen_back_fade.is_silent() {
             assert!(faded.len() < BLOCK * 20, "fade never completed");
             faded.extend(rig.render(&[0.5; BLOCK]));
-            assert!(playback.monitor().is_empty(), "clip started before the fade-out ended");
+            assert!(
+                playback.monitor().is_empty(),
+                "clip started before the fade-out ended"
+            );
         }
 
-        assert!(faded[0] > 0.45, "fade starts from the live level, got {}", faded[0]);
+        assert!(
+            faded[0] > 0.45,
+            "fade starts from the live level, got {}",
+            faded[0]
+        );
         assert_eq!(*faded.last().unwrap(), 0.0);
-        assert!(faded.windows(2).all(|w| w[1] <= w[0]), "fade-out must be monotonic");
+        assert!(
+            faded.windows(2).all(|w| w[1] <= w[0]),
+            "fade-out must be monotonic"
+        );
         // The 2 ms ramp: done within ~20 ms, not an abrupt cut.
-        assert!(faded.len() > 1 && faded.len() <= BLOCK * 4, "fade took {} samples", faded.len());
+        assert!(
+            faded.len() > 1 && faded.len() <= BLOCK * 4,
+            "fade took {} samples",
+            faded.len()
+        );
 
         rig.render(&[0.5; BLOCK]);
         assert_eq!(drain(playback.monitor()), vec![0.7; BLOCK]);
@@ -647,9 +705,20 @@ mod tests {
         for _ in 0..30 {
             resumed.extend(rig.render(&[0.4; BLOCK]));
         }
-        assert!(resumed[0] < 0.01, "live mic must not snap back, got {}", resumed[0]);
-        assert!(resumed.windows(2).all(|w| w[1] >= w[0]), "fade-in must be monotonic");
-        assert_eq!(&resumed[resumed.len() - BLOCK..], &[0.4; BLOCK][..], "back to the bit-exact live mic");
+        assert!(
+            resumed[0] < 0.01,
+            "live mic must not snap back, got {}",
+            resumed[0]
+        );
+        assert!(
+            resumed.windows(2).all(|w| w[1] >= w[0]),
+            "fade-in must be monotonic"
+        );
+        assert_eq!(
+            &resumed[resumed.len() - BLOCK..],
+            &[0.4; BLOCK][..],
+            "back to the bit-exact live mic"
+        );
 
         drain(playback.monitor());
         assert!(playback.is_finished());
@@ -685,7 +754,10 @@ mod tests {
                 bridge.len(),
             );
         }
-        assert!(is_silent(&out), "virtual mic must stay silent during listen-back");
+        assert!(
+            is_silent(&out),
+            "virtual mic must stay silent during listen-back"
+        );
     }
 
     #[test]
@@ -693,15 +765,23 @@ mod tests {
         let mut rig = Rig::new(false);
         // Longer than the monitor ring, and the headphones take nothing for a
         // while (a slow-starting Bluetooth device, say).
-        let clip: Vec<f32> = (0..BLOCK * 48).map(|i| i as f32 / (BLOCK * 48) as f32).collect();
+        let clip: Vec<f32> = (0..BLOCK * 48)
+            .map(|i| i as f32 / (BLOCK * 48) as f32)
+            .collect();
         let (playback, _) = start_playback(&mut rig, &clip);
 
         for _ in 0..100 {
             let out = rig.render(&[0.3; BLOCK]);
-            assert!(is_silent(&out), "virtual mic must stay silent while the clip waits");
+            assert!(
+                is_silent(&out),
+                "virtual mic must stay silent while the clip waits"
+            );
         }
         let mut heard = drain(playback.monitor());
-        assert!(heard.len() < clip.len(), "clip advanced past what the headphones could take");
+        assert!(
+            heard.len() < clip.len(),
+            "clip advanced past what the headphones could take"
+        );
 
         // Now the headphones take every block as it comes.
         while !playback.is_finished() {
@@ -719,7 +799,9 @@ mod tests {
         const HP_BLOCK: usize = BLOCK * 4;
         let mut rig = Rig::new(false);
         let len = BLOCK * 40 + BLOCK / 3;
-        let clip: Vec<f32> = (0..len).map(|i| 0.1 + 0.5 * i as f32 / len as f32).collect();
+        let clip: Vec<f32> = (0..len)
+            .map(|i| 0.1 + 0.5 * i as f32 / len as f32)
+            .collect();
         let playback = Arc::new(Playback::new(&clip, SR as u32));
         rig.state.set_playback(playback.clone());
         while !rig.renderer.listen_back_fade.is_silent() {
@@ -742,8 +824,15 @@ mod tests {
         }
         assert!(playback.is_finished(), "clip never finished");
 
-        let start = heard.iter().position(|&s| s != 0.0).expect("clip never heard");
-        assert_eq!(&heard[start..start + len], &clip[..], "gap or glitch inside the clip");
+        let start = heard
+            .iter()
+            .position(|&s| s != 0.0)
+            .expect("clip never heard");
+        assert_eq!(
+            &heard[start..start + len],
+            &clip[..],
+            "gap or glitch inside the clip"
+        );
         assert!(heard[start + len..].iter().all(|&s| s == 0.0));
     }
 
@@ -783,7 +872,8 @@ mod tests {
     #[test]
     fn recording_during_playback_records_the_mic_not_the_clip() {
         let mut rig = Rig::new(false);
-        rig.state.set_playback(Arc::new(Playback::new(&vec![0.7; BLOCK], SR as u32)));
+        rig.state
+            .set_playback(Arc::new(Playback::new(&vec![0.7; BLOCK], SR as u32)));
         let take = Arc::new(AudioRing::new(BLOCK));
         rig.state.set_recording(Some(take.clone()));
 
@@ -818,5 +908,4 @@ mod tests {
         let result = linear_to_db(1e-10);
         assert_relative_eq!(result, METER_FLOOR_DB, epsilon = 1e-4);
     }
-
 }

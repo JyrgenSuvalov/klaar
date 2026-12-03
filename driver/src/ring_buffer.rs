@@ -77,7 +77,9 @@ impl RingBuffer {
     pub fn new(capacity_frames: usize) -> Self {
         assert!(capacity_frames > 0, "Ring buffer capacity must be > 0");
         let capacity_frames = capacity_frames.next_power_of_two();
-        let samples = (0..capacity_frames * CH).map(|_| AtomicU32::new(0)).collect();
+        let samples = (0..capacity_frames * CH)
+            .map(|_| AtomicU32::new(0))
+            .collect();
         Self {
             samples,
             frame_mask: capacity_frames - 1,
@@ -115,7 +117,8 @@ impl RingBuffer {
                 // Gap: frames in [prev_end, sample_time) were never written in
                 // this lap. Only the last `capacity` of them share slots with
                 // anything a reader could still ask for.
-                let gap_start = prev_end.max(sample_time.saturating_sub(self.capacity_frames as u64));
+                let gap_start =
+                    prev_end.max(sample_time.saturating_sub(self.capacity_frames as u64));
                 self.zero_frames(gap_start, (sample_time - gap_start) as usize);
             } else if end < prev_end {
                 // Timeline moved backwards: slots outside the new write may hold
