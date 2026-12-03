@@ -356,7 +356,9 @@ fn uninstall_outcome(
         return Ok(UNINSTALL_REBOOT_MESSAGE.to_string());
     }
     if osascript_ok {
-        Err(format!("uninstall failed: {KLAAR_DRIVER_PATH} is still present"))
+        Err(format!(
+            "uninstall failed: {KLAAR_DRIVER_PATH} is still present"
+        ))
     } else {
         Err(format!("uninstall failed: {stderr}"))
     }
