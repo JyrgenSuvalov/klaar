@@ -498,8 +498,7 @@ fn apply_tray_state<R: Runtime>(app: &AppHandle<R>, resolved: TrayState) {
 /// on/off.
 fn infer_base_state(handle: &EngineHandle) -> TrayState {
     use std::sync::atomic::Ordering;
-    let running = handle.engine.lock().map(|e| e.is_running()).unwrap_or(false);
-    if !running {
+    if !handle.is_running() {
         return TrayState::Yellow;
     }
     if handle.state.processing_enabled.load(Ordering::Relaxed) {

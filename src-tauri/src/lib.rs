@@ -39,8 +39,8 @@ use commands::{
     get_settings, get_spectrum, list_input_devices, list_output_devices, list_profiles,
     load_profile, play_recording, restore_session, save_profile, set_auto_launch, set_bypass,
     set_eq_band, set_input_device, set_param,
-    set_processing_enabled, start_recording, stop_engine, stop_playback,
-    stop_recording, update_profile, EngineHandle,
+    set_processing_enabled, start_recording, stop_playback,
+    stop_recording, update_profile, EngineHandle, StopReason,
 };
 use dsp::DspParams;
 use engine_state::AudioEngineState;
@@ -62,102 +62,74 @@ use window_show::{attach_window_handlers, show_main_window};
 /// site below in `tauri::Builder::default().plugin(...)`.
 pub const EXPECTED_LAUNCH_AGENT_ARGS_VERSION: u32 = 1;
 
-/// Stop the engine and notify the frontend if either currently selected
-/// device has disappeared from the system.
+/// Stop the engine if a device the running engine uses has disappeared
+/// from the system.
 ///
 /// Shared between `DeviceChangeListener` (topology change: add/remove) and
 /// `DeviceFormatListener` (format change: nominal SR change). Either kind
 /// of CoreAudio notification can race with a device unplug, so both
-/// callbacks run this check.
+/// callbacks run this check. Only the run observed here is stopped, so a
+/// restart that lands while devices are being enumerated is left alone.
 fn reconcile_selected_devices(app_handle: &tauri::AppHandle) {
-    use tauri::{Emitter, Manager};
     let engine_handle: tauri::State<'_, EngineHandle> = app_handle.state();
-    let input_uid = engine_handle.input_uid.lock().unwrap().clone();
-    let output_uid = engine_handle.output_uid.lock().unwrap().clone();
+    let Some(run) = engine_handle.running_snapshot() else {
+        return;
+    };
 
-    let input_missing = input_uid
-        .as_deref()
-        .is_some_and(|uid| device_manager::validate_device_uid(uid, true).is_err());
-    let output_missing = output_uid
-        .as_deref()
-        .is_some_and(|uid| device_manager::validate_device_uid(uid, false).is_err());
+    let input_missing = device_manager::validate_device_uid(&run.input_uid, true).is_err();
+    let output_missing = device_manager::validate_device_uid(&run.output_uid, false).is_err();
 
     if input_missing || output_missing {
         log::warn!(
-            "Selected device removed (input_missing={input_missing}, output_missing={output_missing}) — stopping engine"
+            "In-use device removed (input_missing={input_missing}, output_missing={output_missing})"
         );
-        engine_handle.engine.lock().unwrap().stop();
-        *engine_handle.monitor.lock().unwrap() = None;
-
-        // Reset meters
-        engine_handle.state.set_input_peak(-96.0);
-        engine_handle.state.set_output_peak(-96.0);
-
-        let _ = app_handle.emit("audio://device-disconnected", ());
-        tray::set_tray_state(app_handle, tray::TrayState::Red);
+        engine_handle.stop(app_handle, Some(run.generation), StopReason::DeviceRemoved);
     }
 }
 
-/// If the engine is running and the nominal sample rate of either currently
-/// selected device differs from the engine's negotiated SR, stop the engine
-/// so the frontend's auto-reconnect path can restart it at the fresh rate
-/// (decision D4 of `detect-sample-rate-changes`).
+/// Whether any freshly read device rate differs from the engine's rate.
 ///
-/// A `get_device_sample_rate_by_uid` `Err` is treated as "no change, retry
-/// next debounce window" rather than a mismatch — AMS occasionally reports
-/// stale values during a transition (decision D3 / requirement 3.3).
-fn check_selected_sample_rate_drift(app_handle: &tauri::AppHandle) {
-    use tauri::{Emitter, Manager};
-    let engine_handle: tauri::State<'_, EngineHandle> = app_handle.state();
-
-    // Snapshot relevant state under short locks; release before any heavy work.
-    let (current_sr, input_uid, output_uid) = {
-        let engine = engine_handle.engine.lock().unwrap();
-        let Some(sr) = engine.current_sample_rate() else {
-            return; // engine not running — nothing to do
-        };
-        drop(engine);
-        let input_uid = engine_handle.input_uid.lock().unwrap().clone();
-        let output_uid = engine_handle.output_uid.lock().unwrap().clone();
-        (sr, input_uid, output_uid)
-    };
-
+/// A read error is "no change, retry next debounce window" rather than a
+/// mismatch — AMS occasionally reports stale values during a transition
+/// (decision D3 / requirement 3.3).
+fn sample_rate_drifted(engine_sr: u32, device_rates: &[(&str, Result<f64, String>)]) -> bool {
     let mut drift = false;
-    for uid in [input_uid.as_deref(), output_uid.as_deref()]
-        .into_iter()
-        .flatten()
-    {
-        match device_manager::get_device_sample_rate_by_uid(uid) {
+    for (uid, rate) in device_rates {
+        match rate {
             Ok(sr) => {
                 let sr_int = sr.round() as u32;
-                if sr_int != current_sr {
+                if sr_int != engine_sr {
                     log::info!(
-                        "DeviceFormatListener: SR drift on {uid}: engine={} Hz, device={} Hz",
-                        current_sr,
-                        sr_int
+                        "DeviceFormatListener: SR drift on {uid}: engine={engine_sr} Hz, device={sr_int} Hz"
                     );
                     drift = true;
                 }
             }
-            Err(e) => {
-                // Tolerate transient SR=0 / fetch errors (req. 3.3).
-                log::debug!(
-                    "DeviceFormatListener: SR fetch err on {uid} (treated as no-change): {e}"
-                );
-            }
+            Err(e) => log::debug!(
+                "DeviceFormatListener: SR fetch err on {uid} (treated as no-change): {e}"
+            ),
         }
     }
+    drift
+}
 
-    if drift {
-        log::warn!(
-            "DeviceFormatListener: in-use device SR changed — stopping engine for auto-reconnect"
-        );
-        engine_handle.engine.lock().unwrap().stop();
-        *engine_handle.monitor.lock().unwrap() = None;
-        engine_handle.state.set_input_peak(-96.0);
-        engine_handle.state.set_output_peak(-96.0);
-        let _ = app_handle.emit("audio://device-disconnected", ());
-        tray::set_tray_state(app_handle, tray::TrayState::Red);
+/// If the engine is running and the nominal sample rate of either in-use
+/// device differs from the engine's negotiated SR, stop the engine so the
+/// frontend's auto-reconnect path can restart it at the fresh rate
+/// (decision D4 of `detect-sample-rate-changes`).
+fn check_selected_sample_rate_drift(app_handle: &tauri::AppHandle) {
+    let engine_handle: tauri::State<'_, EngineHandle> = app_handle.state();
+    let Some(run) = engine_handle.running_snapshot() else {
+        return; // engine not running — nothing to do
+    };
+
+    let rates: Vec<(&str, Result<f64, String>)> = [run.input_uid.as_str(), run.output_uid.as_str()]
+        .into_iter()
+        .map(|uid| (uid, device_manager::get_device_sample_rate_by_uid(uid)))
+        .collect();
+
+    if sample_rate_drifted(run.sample_rate, &rates) {
+        engine_handle.stop(app_handle, Some(run.generation), StopReason::SampleRateChanged);
     }
 }
 
@@ -526,7 +498,6 @@ pub fn run() {
             get_processing_enabled,
             get_meters,
             get_spectrum,
-            stop_engine,
             set_param,
             set_bypass,
             set_eq_band,
@@ -622,4 +593,28 @@ pub fn run() {
                 let _ = (app_handle, event);
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sample_rate_drifted;
+
+    #[test]
+    fn matching_rates_are_not_drift() {
+        assert!(!sample_rate_drifted(48_000, &[("in", Ok(48_000.0)), ("out", Ok(47_999.6))]));
+    }
+
+    #[test]
+    fn any_mismatching_rate_is_drift() {
+        assert!(sample_rate_drifted(48_000, &[("in", Ok(44_100.0)), ("out", Ok(48_000.0))]));
+        assert!(sample_rate_drifted(48_000, &[("in", Ok(48_000.0)), ("out", Ok(96_000.0))]));
+    }
+
+    #[test]
+    fn read_errors_are_not_drift() {
+        assert!(!sample_rate_drifted(
+            48_000,
+            &[("in", Err("transient".into())), ("out", Ok(48_000.0))]
+        ));
+    }
 }
