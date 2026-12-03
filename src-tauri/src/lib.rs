@@ -90,8 +90,7 @@ fn reconcile_selected_devices(app_handle: &tauri::AppHandle) {
 /// Whether any freshly read device rate differs from the engine's rate.
 ///
 /// A read error is "no change, retry next debounce window" rather than a
-/// mismatch — AMS occasionally reports stale values during a transition
-/// (decision D3 / requirement 3.3).
+/// mismatch — AMS occasionally reports stale values during a transition.
 fn sample_rate_drifted(engine_sr: u32, device_rates: &[(&str, Result<f64, String>)]) -> bool {
     let mut drift = false;
     for (uid, rate) in device_rates {
@@ -115,8 +114,7 @@ fn sample_rate_drifted(engine_sr: u32, device_rates: &[(&str, Result<f64, String
 
 /// If the engine is running and the nominal sample rate of either in-use
 /// device differs from the engine's negotiated SR, stop the engine so the
-/// frontend's auto-reconnect path can restart it at the fresh rate
-/// (decision D4 of `detect-sample-rate-changes`).
+/// frontend's auto-reconnect path can restart it at the fresh rate.
 fn check_selected_sample_rate_drift(app_handle: &tauri::AppHandle) {
     let engine_handle: tauri::State<'_, EngineHandle> = app_handle.state();
     let Some(run) = engine_handle.running_snapshot() else {
@@ -150,8 +148,8 @@ pub fn run() {
         // The cold-launch branch in `setup()` decides whether to show
         // the window based on launch context (autostart vs. manual) —
         // restoring visibility from the previous session would override
-        // that and re-surface the window after an autostart, which is
-        // exactly the white-screen bug we're fixing.
+        // that and re-surface the window after an autostart, where the
+        // early-login webview often comes up as a blank white surface.
         .plugin(
             tauri_plugin_window_state::Builder::default()
                 .with_state_flags(
@@ -311,7 +309,7 @@ pub fn run() {
             //   1. If engine is running and an in-use device's SR drifted
             //      from the engine's negotiated SR, stop the engine so the
             //      frontend's auto-reconnect path can restart it cleanly at
-            //      the new rate (decision D4).
+            //      the new rate.
             //   2. Run the standard `reconcile_selected_devices` check.
             //   3. Emit `audio://devices-changed` so the frontend re-enumerates
             //      and (if appropriate) auto-reconnects — this clears a stuck
@@ -549,17 +547,15 @@ pub fn run() {
             // Prevent the default "exit on last window destroyed" behaviour.
             //
             // Klaar is a menu-bar app (`LSUIElement=true`), so the tray icon
-            // — not any window — is the persistent surface. The wedged-
-            // webview recovery path explicitly destroys and rebuilds the
-            // `main` window, which momentarily leaves the app with zero
-            // windows; without this guard, Tauri/Wry would tear the app
-            // down before our rebuild lands.
+            // — not any window — is the persistent surface. If the `main`
+            // window is ever destroyed (`show_main_window` rebuilds it on
+            // the next show), the app must keep running with zero windows.
             //
             // We distinguish the two ways `ExitRequested` can fire:
             //   - `code == None`: the runtime is exiting because the
             //     last window closed → prevent.
             //   - `code == Some(_)`: an explicit `app.exit(code)` (tray
-            //     Quit, recovery-failed warning click, etc.) → allow.
+            //     Quit) → allow.
             if let tauri::RunEvent::ExitRequested { api, code, .. } = &event {
                 if code.is_none() {
                     api.prevent_exit();

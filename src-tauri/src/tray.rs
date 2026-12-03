@@ -128,7 +128,7 @@ const LABEL_QUIT: &str = "Quit Klaar";
 /// it in the text gives the discoverability without registering twice.
 const LABEL_MUTE: &str = "Mute Klaar  ⌃⇧M";
 /// Label shown on the mute item while *muted* — clicking it will unmute.
-/// Leading `✓` (U+2713) is the spec's mandated mute-state indicator.
+/// The leading `✓` (U+2713) marks the muted state.
 const LABEL_UNMUTE: &str = "✓ Unmute Klaar  ⌃⇧M";
 
 /// Action a tray context-menu item triggers. Side effects live in
@@ -242,8 +242,7 @@ pub fn init_tray<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::erro
         // Template mode: AppKit treats the alpha channel as a silhouette and
         // tints it to match the menu bar appearance (light/dark mode, focus,
         // reduce-transparency, high-contrast). Non-negotiable for menu-bar
-        // extras — colour-encoded state is what the redesigned glyph family
-        // (#47) explicitly avoids.
+        // extras — the glyphs encode state by shape, not colour.
         .icon_as_template(true)
         .menu(&menu)
         // macOS opens tray menus on right-click by default; keep left-click
@@ -425,8 +424,8 @@ fn apply_tray_state<R: Runtime>(app: &AppHandle<R>, resolved: TrayState) {
     //     suppressed; reboot is the more actionable signal).
     //   - Otherwise → the per-variant copy from `tooltip_for`.
     //
-    // Red+muted+reboot-pending is theoretically possible but the spec
-    // gives mute priority because it's the more recent user action; the
+    // Red+muted+reboot-pending is theoretically possible; mute gets
+    // priority because it's the more recent user action; the
     // reboot-pending state is still surfaced in the System Settings
     // affordance.
     let (reboot_pending, muted) = app
@@ -448,7 +447,7 @@ fn apply_tray_state<R: Runtime>(app: &AppHandle<R>, resolved: TrayState) {
 /// downgrade an existing Red. We can't see "Red" directly (it's a transient
 /// signal, not persisted), so we infer from `is_running` + `processing_enabled`:
 ///
-///   - engine not running → Yellow (the spec calls this idle/passthrough;
+///   - engine not running → Yellow (idle/passthrough;
 ///     a true Red would have been re-emitted by whoever owns the error).
 ///   - engine running + processing off → Yellow.
 ///   - engine running + processing on → Green.
@@ -475,8 +474,8 @@ fn load_icon<R: Runtime>(
 ) -> Result<Image<'static>, Box<dyn std::error::Error>> {
     // Filenames are *semantic* (default/warning/error/muted) rather than
     // colour-named — the assets are macOS template images (monochrome,
-    // auto-tinted by AppKit), so the old green/yellow/red labels no longer
-    // describe what's on disk. The `TrayState` enum still uses colour names
+    // auto-tinted by AppKit), so colour names wouldn't describe what's on
+    // disk. The `TrayState` enum still uses colour names
     // because every call site reasons about it that way ("turn it red on
     // error"); the mapping here is the seam between the two vocabularies.
     //
@@ -493,7 +492,7 @@ fn load_icon<R: Runtime>(
     // Feeding it the 22×22 source instead would give a ~1.22× NSImage —
     // effectively non-Retina-aware, blurry on every modern Mac. The 22×22
     // assets ship anyway as design artefacts (the @1x is the
-    // pixel-tight master per Klaar's icon spec) but they're not loaded
+    // pixel-tight master) but they're not loaded
     // at runtime. On non-Retina Macs the 44×44 source gets downsampled
     // to ~18×18px on screen — high-quality but not pixel-perfect; an
     // acceptable trade in 2026.
@@ -576,7 +575,7 @@ fn handle_tray_click<R: Runtime>(app: &AppHandle<R>) {
 /// toggles. `show-hide` mirrors the left-click toggle (incl. label refresh).
 /// `quit` exits unconditionally — same shutdown path as `Cmd+Q` from the
 /// focused window. Quit is intentionally not gated on any state (onboarding,
-/// errors, reboot-pending) per the `app-shell` spec.
+/// errors, reboot-pending): it must always be reachable.
 ///
 /// Id resolution is delegated to the pure [`menu_action_for`] resolver so
 /// the id-to-action mapping is exhaustively unit-testable; only the side
@@ -711,7 +710,7 @@ pub fn show_hide_label(visible: bool) -> &'static str {
 ///   - `false` (currently unmuted) → "Mute Klaar  ⌃⇧M"
 ///   - `true`  (currently muted)   → "✓ Unmute Klaar  ⌃⇧M"
 ///
-/// The leading `✓` while muted is the spec's mandated indicator.
+/// The leading `✓` marks the muted state.
 pub fn mute_label(muted: bool) -> &'static str {
     if muted {
         LABEL_UNMUTE
@@ -734,7 +733,7 @@ pub fn refresh_tray_mute_label<R: Runtime>(app: &AppHandle<R>) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Update-check menu surface (`app-update-check` capability).
+// Update-check menu surface.
 //
 // Replaces the entire tray menu on every `update_status` transition. We
 // rebuild rather than mutate individual items because (a) the set of

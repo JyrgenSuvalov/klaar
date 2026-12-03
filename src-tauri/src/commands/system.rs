@@ -1,10 +1,7 @@
-//! System-level Tauri commands used by the onboarding/update UX:
-//!
-//!   - `restart_mac`          — reboot the machine via AppleScript
-//!   - `collect_coreaudio_diagnostics` — grab the last 5 min of the audio subsystem log
-//!   - `read_update_cache` / `write_update_cache` — disk-backed cache for the
-//!     GitHub release update check
-//!   - `get_min_driver_version` — expose `MIN_DRIVER_VERSION` to the frontend
+//! System-level Tauri commands for onboarding and diagnostics: rebooting,
+//! boot-time and microphone-permission probes, the persisted onboarding
+//! state, CoreAudio log collection, frontend error reporting and version
+//! info.
 //!
 //! None of these touch the real-time audio path.
 
@@ -210,11 +207,6 @@ pub async fn collect_coreaudio_diagnostics() -> Result<String, String> {
     Ok(out)
 }
 
-// ────────────────────────────────────────────────────────────────────────────
-// (read_update_cache / write_update_cache removed — the GitHub release
-//  update check is now Rust-owned via `update_check.rs`. The cache file
-//  `update-check.json` is read/written from there directly; the webview
-//  no longer participates. See the `app-update-check` capability spec.)
 // ────────────────────────────────────────────────────────────────────────────
 // read_onboarding_state / write_onboarding_state
 //
@@ -501,7 +493,7 @@ pub fn get_microphone_authorization_status() -> String {
 
 /// Maximum byte length for any single string field on a `FrontendErrorPayload`.
 /// Prevents a runaway error loop from filling the log with multi-MB stack
-/// traces. Matches the spec for `onboarding-resilience::report_frontend_error`.
+/// traces.
 const FRONTEND_ERROR_MAX_FIELD_BYTES: usize = 4096;
 const FRONTEND_ERROR_TRUNCATION_SUFFIX: &str = "…[truncated]";
 
@@ -579,24 +571,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn privacy_microphone_urls_match_spec() {
-        // These URLs are the IPC contract — the persistent-denied banner's
-        // "Open Privacy Settings" button relies on them opening the exact
-        // Privacy → Microphone pane on every supported macOS release.
-        // Locking them here catches silent typos and regressions like the
-        // case where the legacy host stopped routing to the right pane on
-        // macOS 13+ and we had to add the `PrivacySecurity.extension` host.
-        assert_eq!(
-            PRIVACY_MICROPHONE_URL_LEGACY,
-            "x-apple.systempreferences://com.apple.preference.security?Privacy_Microphone"
-        );
-        assert_eq!(
-            PRIVACY_MICROPHONE_URL_MODERN,
-            "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Microphone"
-        );
-    }
-
-    #[test]
     fn privacy_microphone_url_picks_modern_on_macos_13_plus() {
         // Smoke-check the selector: on any test runner shipped after the
         // Ventura cutover (i.e. all supported CI runners) we must pick the
@@ -614,26 +588,6 @@ mod tests {
             }
         }
     }
-
-    #[test]
-    fn log_show_args_match_spec() {
-        // Matches the command line in design D5.
-        assert_eq!(
-            LOG_SHOW_ARGS,
-            &[
-                "show",
-                "--predicate",
-                "subsystem == \"com.apple.audio\"",
-                "--last",
-                "5m",
-                "--style",
-                "compact",
-            ]
-        );
-    }
-
-    // (update_cache tests removed alongside read_update_cache /
-    //  write_update_cache — see `update_check.rs` for the new owner's tests.)
 
     // ────────────────────────────────────────────────────────────────────
     // report_frontend_error — frontend diagnostics

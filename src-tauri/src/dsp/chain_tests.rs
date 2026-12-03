@@ -1,8 +1,8 @@
 /// Property tests and full-chain integration tests for the DSP processing chain.
 ///
-/// Task 8.1: Property tests — no NaN/Inf output for any f32 input across all processors;
-///           limiter never exceeds ceiling.
-/// Task 8.2: Full-chain integration test with known signals.
+/// - Property tests: no NaN/Inf output for any f32 input across all
+///   processors; the limiter never exceeds its ceiling.
+/// - Full-chain integration tests with known signals.
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;

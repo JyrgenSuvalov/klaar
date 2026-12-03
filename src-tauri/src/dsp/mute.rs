@@ -25,8 +25,7 @@ pub const TAU_MUTE_OFF: f32 = 0.010;
 /// downstream op), but comfortably above the f32 stall floor on the mute-off
 /// ramp so the settled state is exact, not asymptotic. The tighter `1e-6`
 /// would never trigger in practice — values would plateau at ~1−1.5e-5 on
-/// mute-off and the spec's "snap to exact target" requirement would silently
-/// fail. See `snaps_to_exact_target` test.
+/// mute-off and the stage would never settle on its exact target. See `snaps_to_exact_target` test.
 const MUTE_SNAP_EPS: f32 = 1e-4;
 
 /// One-pole coefficient for time constant `tau` (seconds) at `sample_rate` (Hz).

@@ -266,8 +266,8 @@ fn default_device_input_scope_returns_one() {
 
 #[test]
 fn default_device_output_scope_returns_zero() {
-    // Output scope: the virtual mic MUST NOT be eligible as default output.
-    // This is the core invariant of add-driver-scope-aware-default-capability.
+    // Output scope: the virtual mic MUST NOT be eligible as default output,
+    // or macOS may auto-promote it to the default output device.
     unsafe {
         let mut value: u32 = 0xDEAD_BEEF;
         let mut out_size: u32 = 0;
@@ -408,9 +408,8 @@ fn device_zero_timestamp_period() {
 
 #[test]
 fn device_zero_timestamp_period_is_16384() {
-    // Pinned literal — fix-driver-latency requires this exact value. If you
-    // change the constant, you must update the proposal/spec, not just this
-    // test.
+    // A longer period makes the host add guard buffering (hundreds of ms of
+    // latency); change it only with a latency measurement on a real call.
     unsafe {
         let mut value: u32 = 0;
         let mut out_size: u32 = 0;

@@ -33,17 +33,17 @@ pub struct AudioEngineState {
     pub input_level_peak: AtomicU32,
     /// Output peak level as dBFS
     pub output_level_peak: AtomicU32,
-    /// Gate gain reduction in dB (currently always 0.0)
+    /// Gate gain reduction in dB (≤ 0), peak of the last block
     pub gate_reduction: AtomicU32,
-    /// De-esser gain reduction in dB (currently always 0.0)
+    /// De-esser gain reduction in dB (≤ 0), peak of the last block
     pub deesser_reduction: AtomicU32,
     /// De-esser sidechain envelope peak in dBFS, range [-96, 0].
     /// Published every buffer regardless of bypass — the user needs to see
     /// what the bandpass detector *would* see before engaging the effect.
     pub deesser_sidechain_db: AtomicU32,
-    /// Compressor gain reduction in dB (currently always 0.0)
+    /// Compressor gain reduction in dB (≤ 0), peak of the last block
     pub comp_reduction: AtomicU32,
-    /// Limiter gain reduction in dB (currently always 0.0)
+    /// Limiter gain reduction in dB (≤ 0), peak of the last block
     pub limiter_reduction: AtomicU32,
 
     // ── Engine info ─────────────────────────────────────────────────────────
@@ -173,14 +173,14 @@ pub struct MeterData {
     pub input_level: f32,
     /// Output peak in dBFS (range: -96 .. 0)
     pub output_level: f32,
-    /// Gate gain reduction in dB (currently always 0.0)
+    /// Gate gain reduction in dB (≤ 0), peak of the last block
     pub gate_reduction: f32,
-    /// De-esser gain reduction in dB (currently always 0.0)
+    /// De-esser gain reduction in dB (≤ 0), peak of the last block
     pub de_esser_reduction: f32,
     /// De-esser sidechain envelope peak in dBFS, range [-96, 0].
     pub de_esser_sidechain_db: f32,
-    /// Compressor gain reduction in dB (currently always 0.0)
+    /// Compressor gain reduction in dB (≤ 0), peak of the last block
     pub compressor_reduction: f32,
-    /// Limiter gain reduction in dB (currently always 0.0)
+    /// Limiter gain reduction in dB (≤ 0), peak of the last block
     pub limiter_reduction: f32,
 }

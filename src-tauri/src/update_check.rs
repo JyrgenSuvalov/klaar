@@ -1673,7 +1673,6 @@ mod tests {
 
     // ────────── Manual-terminal transition predicates ──────────
     //
-    // These cover Tasks 1.3 / 1.4 of the manual-update-result-dialog change.
     // The state machine in `set_status` calls `manual_result_event_transition`
     // to decide whether to emit `update_manual_result`, and
     // `tray_manual_terminal_transition` to decide whether to set the tray

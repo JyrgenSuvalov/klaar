@@ -21,8 +21,7 @@
 //!    Tauri call.
 //! 2. **Worker thread** — a [`DebouncedWorker`] owned by the listener; it
 //!    invokes the user-supplied `on_change` closure once 150 ms have passed
-//!    without another fire. This is the debounce coalescer (decision D3 in
-//!    the change design).
+//!    without another fire, so a burst of rate changes is handled once.
 //! 3. **Caller of `sync`** — startup and the `DeviceChangeListener` worker
 //!    call `sync(&[AudioDeviceID])` on enumeration changes to
 //!    register/unregister per-device listeners.
@@ -49,7 +48,7 @@ use std::time::Duration;
 
 use crate::debounced_worker::{DebouncedWorker, Signal};
 
-/// Debounce window for SR-change bursts (decision D3).
+/// Debounce window for SR-change bursts.
 const DEBOUNCE_MS: u64 = 150;
 
 // ────────────────────────────────────────────────────────────────────────────

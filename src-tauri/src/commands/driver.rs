@@ -63,12 +63,10 @@ pub const KLAAR_DRIVER_PATH: &str = "/Library/Audio/Plug-Ins/HAL/Klaar.driver";
 /// Serialised to JS as `{ kind: "UserCancelled" }` or `{ kind: "CopyFailed", message: "…" }`
 /// so the frontend can `switch` on `kind` without parsing strings.
 ///
-/// NOTE: `RestartFailed` and `DeviceNotAppeared` were removed when the install
-/// IPC stopped restarting `coreaudiod`. Install no longer kicks coreaudiod;
-/// macOS picks up the new bundle on its own within a few seconds, and forcing
-/// a restart was causing a CPU spike when a malformed bundle was present in
-/// the HAL directory. Activation now requires a system reboot, surfaced via
-/// the `reboot-required` onboarding screen.
+/// Install never restarts `coreaudiod`: forcing a restart can spin it at
+/// full CPU when a malformed bundle is present in the HAL directory.
+/// Activation requires a system reboot, surfaced via the `reboot-required`
+/// onboarding screen.
 #[derive(Debug, Serialize, thiserror::Error)]
 #[serde(tag = "kind", content = "message")]
 pub enum InstallError {
@@ -355,10 +353,8 @@ mod tests {
         assert!(matches!(err, InstallError::UserCancelled));
     }
 
-    /// After `drop-coreaudiod-restart-from-install`, coreaudiod-related stderr
-    /// can no longer reach `classify_install_error` because the install script
-    /// no longer touches coreaudiod. Such stderr should fall through to
-    /// `CopyFailed` rather than being specially mapped.
+    /// The install script never touches coreaudiod, so coreaudiod-related
+    /// stderr gets no special mapping and falls through to `CopyFailed`.
     #[test]
     fn classify_does_not_have_special_coreaudiod_branch() {
         let err = classify_install_error(137, "killall: coreaudiod: No such process");

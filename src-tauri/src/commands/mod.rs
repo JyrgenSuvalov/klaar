@@ -213,10 +213,8 @@ pub async fn set_input_device<R: Runtime>(
     try_start_engine(&app, &handle, Some(uid)).await
 }
 
-// NOTE: `set_output_device` was removed when the driver-routing migration
-// landed. The engine is hard-routed to the Klaar virtual driver UID
-// (see `commands::driver::KLAAR_DRIVER_UID`). No output selector exists
-// in the UI.
+// There is no output selector: the engine is hard-routed to the Klaar
+// virtual driver UID (see `commands::driver::KLAAR_DRIVER_UID`).
 
 // ────────────────────────────────────────────────────────────────────────────
 // Processing toggle

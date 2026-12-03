@@ -42,8 +42,8 @@ pub const RING_BUFFER_CAPACITY_MULTIPLIER: usize = 4;
 ///
 /// CoreAudio uses this period to schedule IO cycles and reason about clock
 /// drift; an over-long period causes the host to add conservative guard
-/// buffering, which manifested as several hundred ms of perceptible latency
-/// in Zoom prior to fix-driver-latency.
+/// buffering, which shows up as several hundred ms of perceptible latency
+/// in apps like Zoom.
 pub const ZERO_TIMESTAMP_PERIOD: u32 = 16_384;
 
 /// Plugin bundle identifier

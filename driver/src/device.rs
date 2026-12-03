@@ -242,9 +242,8 @@ pub unsafe fn get_property_data(
             *out_data_size = needed;
         }
 
-        // Scope-aware per add-driver-scope-aware-default-capability: output scope MUST
-        // remain 0 for both selectors — prevents macOS from auto-promoting the virtual
-        // mic to default output.
+        // Scope-aware: output scope MUST remain 0 for both selectors — prevents
+        // macOS from auto-promoting the virtual mic to default output.
         kAudioDevicePropertyDeviceCanBeDefaultDevice => {
             let needed = mem::size_of::<u32>() as u32;
             if in_data_size < needed {
