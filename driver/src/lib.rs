@@ -24,9 +24,8 @@ use crate::types::*;
 // Debug logging — writes to /tmp/klaar-driver.log
 // Only compiled when the `dev-logging` cargo feature is enabled. Shipped
 // builds leave it off: synchronous disk I/O on every HAL property callback
-// slows coreaudiod enumeration to the point of tripping install_driver's
-// poll deadline. Must be removed entirely from any build that exercises the
-// IO path.
+// dramatically slows coreaudiod's device enumeration. Must be removed
+// entirely from any build that exercises the IO path.
 // ---------------------------------------------------------------------------
 
 #[cfg(feature = "dev-logging")]

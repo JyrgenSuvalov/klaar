@@ -15,7 +15,7 @@ import { a11y } from "@/i18n/a11yStrings";
  * never initiates HTTP requests or invokes the manual check IPC. The
  * tray menu remains the user-facing manual trigger.
  *
- * Dismissal is **banner-only** (per the `app-update-check` capability spec).
+ * Dismissal is **banner-only**.
  * The dismissed tag is persisted to `useDismissedUpdateTagsStore`, NOT to
  * the Rust cache file — so the tray continues to surface the update until a
  * newer release supersedes it or the user installs.

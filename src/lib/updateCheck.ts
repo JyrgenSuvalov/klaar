@@ -26,8 +26,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
  * `"update-check disabled"` error when invoked while disabled.
  *
  * MUST stay aligned with `src-tauri/src/update_check.rs`. When the kill-switch
- * is flipped in Rust, flip this too in the same commit (see the
- * `update-check-kill-switch` capability spec).
+ * is flipped in Rust, flip this too in the same commit.
  */
 export const UPDATE_CHECK_ENABLED: boolean = true;
 

@@ -5,20 +5,18 @@ interface Props {
 }
 
 /**
- * Post-install screen (amendment A7). Four screenshots showing the mic
- * picker in Zoom / Meet / FaceTime / Slack with "Klaar"
- * selected, each with a one-line caption.
+ * Post-install screen. Four screenshots showing the mic picker in
+ * Zoom / Meet / FaceTime / Slack with "Klaar" selected, each with a
+ * one-line caption.
  *
- * The screenshot files live in `src/assets/onboarding/` and are committed
- * alongside the source. If they are missing at build time the grid renders
- * the captions only — we don't want a broken image to block onboarding.
+ * The screenshots are static assets in `public/onboarding/` (see the README
+ * there), served at `/onboarding/<name>.webp`. If one is missing the tile
+ * shows its caption only — a broken image must not block onboarding.
  */
 const APPS = [
   {
     name: "Zoom",
     caption: "Zoom → Settings → Audio → Microphone",
-    // Screenshots are captured in task 6.1. Paths below are the committed
-    // locations; if the file is absent the <img> will fail gracefully.
     src: "/onboarding/zoom.webp",
   },
   {
@@ -65,8 +63,8 @@ export function ConfigureConferencingAppsScreen({ onDone }: Props) {
                   alt={`${app.name} microphone setting`}
                   className="max-w-full max-h-full object-contain"
                   onError={(e) => {
-                    // Hide the broken-image icon if the screenshot hasn't
-                    // been captured yet (task 6.1).
+                    // Hide the broken-image icon if the screenshot is
+                    // missing.
                     (e.target as HTMLImageElement).style.display = "none";
                   }}
                 />

@@ -32,8 +32,7 @@ echo ""
 # 1 & 2. Build + assemble + codesign the bundle via the shared build script.
 #        build-driver.sh is the single source of truth for bundle assembly —
 #        it copies `driver/Info.plist` into the bundle every build, so edits
-#        to the plist can't silently go missing (see
-#        artifacts/DRIVER-BUNDLE-INFO-PLIST-BUG.md).
+#        to the plist can't silently go missing.
 echo "[1/4] Building & assembling driver bundle..."
 "$REPO_ROOT/scripts/build-driver.sh"
 

@@ -35,7 +35,7 @@ const PROGRESS_BUCKETS: Array<{ thresholdMs: number; message: string }> = [
 /**
  * First-launch / repair install dialog. Single primary action, no cancel
  * affordance — the gate is fail-hard. On `UserCancelled` we silently reset
- * and let the user click again (amendment A8).
+ * and let the user click again.
  *
  * On success the parent transitions to `RebootRequiredDialog`. The driver
  * does not become an active CoreAudio device until the user reboots.

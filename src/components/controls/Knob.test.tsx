@@ -493,7 +493,7 @@ describe("Knob", () => {
     });
   });
 
-  // ── Log-scale value/position mapping (task 4.3 of improve-deesser-tweaking) ──
+  // ── Log-scale value/position mapping ──
   //
   // The de-esser Frequency knob spans 2000–12000 Hz on a log scale so the
   // perceptually-uniform centre lies at the geometric mean (~4899 Hz), not

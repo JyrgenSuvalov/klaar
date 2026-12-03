@@ -163,8 +163,8 @@ rm -rf "$HOME/Library/Logs/Klaar"
 defaults delete "$BUNDLE_ID" >/dev/null 2>&1 || true
 
 # 5. TCC mic permission. Without this, macOS silently re-grants on next
-#    launch and the proactive mic-permission gate (commit a73c81c) never
-#    fires the system prompt.
+#    launch and the app's proactive mic-permission request never fires the
+#    system prompt.
 if [[ $KEEP_TCC -eq 0 ]]; then
   tccutil reset Microphone "$BUNDLE_ID" >/dev/null 2>&1 || true
 fi
