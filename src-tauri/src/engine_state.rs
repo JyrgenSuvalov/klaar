@@ -19,7 +19,7 @@ pub struct AudioEngineState {
     /// yet rebooted. While true, `try_start_engine` early-returns — see
     /// `commands::start_gate`. Written by:
     ///   - the `set_reboot_pending` IPC (frontend toggles it from
-    ///     `state/onboardingPersistedStore.ts` whenever it writes / clears
+    ///     `store/onboardingPersistedStore.ts` whenever it writes / clears
     ///     the file-backed store), AND
     ///   - the startup seed in `lib.rs::setup` (reads `onboarding-state.json`
     ///     and compares the recorded boot timestamp to `kern.boottime`).

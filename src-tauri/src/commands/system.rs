@@ -36,9 +36,12 @@ pub enum RebootError {
 /// onboarding screens' reboot buttons (reboot-required, driver-load
 /// fallback).
 ///
-/// `System Events` presents the standard macOS reboot confirmation dialog
-/// and gives other apps a chance to save state.
-/// No admin password is required — `System Events` runs in the user context.
+/// `System Events` starts the restart right away, without a confirmation
+/// dialog, and asks running apps to quit first so they can save state. An
+/// app may refuse (e.g. unsaved changes), which cancels the restart:
+/// osascript then fails with -128 "User canceled", returned as
+/// [`RebootError::UserCancelled`]. No admin password is required —
+/// `System Events` runs in the user context.
 #[tauri::command]
 pub async fn request_reboot() -> Result<(), RebootError> {
     let output = tokio::task::spawn_blocking(|| {
@@ -180,7 +183,7 @@ pub async fn collect_coreaudio_diagnostics() -> Result<String, String> {
 // quit-and-relaunch but be cleared by an actual system reboot. Currently the
 // only key is `rebootPending`, populated by the post-install RebootRequired
 // dialog. The frontend pairs this store with `get_boot_timestamp` to detect
-// reboots — see `src/state/onboardingPersistedStore.ts`.
+// reboots — see `src/store/onboardingPersistedStore.ts`.
 //
 // Mirrors the `read_update_cache` / `write_update_cache` shape so the
 // frontend can use the same IPC idiom (no `tauri-plugin-fs` dependency).
@@ -274,7 +277,7 @@ pub fn write_onboarding_state<R: Runtime>(
 
 /// Toggle the in-memory `reboot_pending` flag on `AudioEngineState`.
 ///
-/// The frontend invokes this from `state/onboardingPersistedStore.ts` every
+/// The frontend invokes this from `store/onboardingPersistedStore.ts` every
 /// time it writes / clears the file-backed store, so the next
 /// `try_start_engine` call gates correctly without re-reading the file.
 ///
@@ -302,7 +305,7 @@ pub fn set_reboot_pending<R: Runtime>(
 /// a chance to round-trip through `set_reboot_pending`.
 ///
 /// Resolution rules (mirror `getRebootPending` in
-/// `src/state/onboardingPersistedStore.ts`):
+/// `src/store/onboardingPersistedStore.ts`):
 ///   - File missing / corrupt / no `rebootPending` key → seed `false`.
 ///   - `rebootPending` present AND boot timestamp matches `kern.boottime`
 ///     → seed `true`.
