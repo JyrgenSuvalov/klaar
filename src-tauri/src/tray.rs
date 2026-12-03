@@ -57,9 +57,34 @@ use crate::commands::EngineHandle;
 use crate::engine_state::AudioEngineState;
 use crate::update_check::{self, ErrorKind, UpdateStatus};
 
-/// Newtype wrapper so we can store the tray's menu in app-managed state
-/// without colliding with any other consumer of `Menu<R>`.
-struct TrayMenu<R: Runtime>(Menu<R>);
+/// The menu currently attached to the tray, kept in app-managed state
+/// because `TrayIcon` has no `menu()` getter. Tauri's `manage` ignores a
+/// second value of an already-managed type, so a rebuilt menu has to be
+/// swapped in through the `Mutex` rather than re-managed.
+struct TrayMenu<R: Runtime>(std::sync::Mutex<Menu<R>>);
+
+impl<R: Runtime> TrayMenu<R> {
+    /// Clone of the live menu handle. The lock is released before the caller
+    /// touches any item: menu operations dispatch to the main thread, and a
+    /// main-thread caller waiting on this lock would otherwise deadlock.
+    fn current(&self) -> Menu<R> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn replace(&self, menu: Menu<R>) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = menu;
+    }
+}
+
+/// Set the text of the menu item `id` in the menu the tray is showing now.
+fn set_menu_item_text<R: Runtime>(app: &AppHandle<R>, id: &str, text: &str) {
+    let Some(tray_menu) = app.try_state::<TrayMenu<R>>() else {
+        return;
+    };
+    if let Some(MenuItemKind::MenuItem(item)) = tray_menu.current().get(id) {
+        let _ = item.set_text(text);
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayState {
@@ -249,7 +274,7 @@ pub fn init_tray<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::erro
     // Stash the menu in app-managed state so `refresh_tray_menu_labels` can
     // look up the show-hide item by id from anywhere. (TrayIcon does not
     // expose a `menu()` getter, so we keep our own handle.)
-    app.manage(TrayMenu(menu.clone()));
+    app.manage(TrayMenu(std::sync::Mutex::new(menu.clone())));
 
     let tray = TrayIconBuilder::with_id("main")
         .icon(icon)
@@ -761,14 +786,7 @@ pub fn refresh_tray_mute_label<R: Runtime>(app: &AppHandle<R>) {
     let Some(handle) = app.try_state::<EngineHandle>() else {
         return;
     };
-    let label = mute_label(handle.dsp_params.is_muted());
-
-    let Some(tray_menu) = app.try_state::<TrayMenu<R>>() else {
-        return;
-    };
-    if let Some(MenuItemKind::MenuItem(item)) = tray_menu.0.get(MENU_ID_MUTE) {
-        let _ = item.set_text(label);
-    }
+    set_menu_item_text(app, MENU_ID_MUTE, mute_label(handle.dsp_params.is_muted()));
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -779,7 +797,7 @@ pub fn refresh_tray_mute_label<R: Runtime>(app: &AppHandle<R>) {
 // visible items varies per state (the contextual "Update available" sub-
 // item is conditionally present), and (b) the transitions are infrequent
 // enough that the cost is negligible. Mirrors the `set_menu` pattern from
-// `init_tray`; the new menu is also stashed via `TrayMenu` so
+// `init_tray`; the new menu is also swapped into `TrayMenu` so
 // `refresh_tray_menu_labels` and `refresh_tray_mute_label` keep working.
 //
 // MUST be called on the main thread — Tauri tray operations require it.
@@ -821,9 +839,14 @@ pub fn rebuild_for_update_status<R: Runtime>(app: &AppHandle<R>, status: &Update
         log::warn!("rebuild_for_update_status: set_menu failed: {e}");
         return;
     }
-    // Stash the fresh menu so the existing label-refresh helpers keep finding
-    // the show-hide / mute items.
-    app.manage(TrayMenu(new_menu));
+    // Swap the fresh menu in so the label-refresh helpers update the items
+    // that are actually displayed.
+    match app.try_state::<TrayMenu<R>>() {
+        Some(tray_menu) => tray_menu.replace(new_menu),
+        None => {
+            app.manage(TrayMenu(std::sync::Mutex::new(new_menu)));
+        }
+    }
 }
 
 fn build_menu_for_status<R: Runtime>(
@@ -960,14 +983,7 @@ pub fn refresh_tray_menu_labels<R: Runtime>(app: &AppHandle<R>) {
         return;
     };
     let visible = window.is_visible().unwrap_or(false);
-    let label = show_hide_label(visible);
-
-    let Some(tray_menu) = app.try_state::<TrayMenu<R>>() else {
-        return;
-    };
-    if let Some(MenuItemKind::MenuItem(item)) = tray_menu.0.get(MENU_ID_SHOW_HIDE) {
-        let _ = item.set_text(label);
-    }
+    set_menu_item_text(app, MENU_ID_SHOW_HIDE, show_hide_label(visible));
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
