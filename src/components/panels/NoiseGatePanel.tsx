@@ -1,7 +1,6 @@
 import { useDspStore } from "@/store/dspStore";
-import { useEngineStore } from "@/store/engineStore";
 import { Knob } from "@/components/controls/Knob";
-import { GainReductionMeter } from "@/components/controls/GainReductionMeter";
+import { LiveGainReductionMeter } from "@/components/controls/LiveMeters";
 import { BypassToggle } from "@/components/controls/BypassToggle";
 import { a11y } from "@/i18n/a11yStrings";
 
@@ -9,8 +8,6 @@ export function NoiseGatePanel() {
   const gate = useDspStore((s) => s.noiseGate);
   const setParam = useDspStore((s) => s.setParam);
   const setBypass = useDspStore((s) => s.setBypass);
-  const gateReduction = useEngineStore((s) => s.smoothedMeters.gateReduction);
-  const peakGateReduction = useEngineStore((s) => s.peakMeters.gateReduction);
 
   return (
     <div
@@ -75,9 +72,8 @@ export function NoiseGatePanel() {
 
         {/* Gain reduction meter */}
         <div className="gr-meter-container">
-          <GainReductionMeter
-            reduction={gateReduction}
-            peakReduction={peakGateReduction}
+          <LiveGainReductionMeter
+            meterKey="gateReduction"
             maxReduction={40}
             height={60}
             ariaLabel="Noise gate gain reduction"

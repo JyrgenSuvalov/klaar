@@ -1,8 +1,6 @@
 import { useDspStore } from "@/store/dspStore";
-import { useEngineStore } from "@/store/engineStore";
 import { Knob } from "@/components/controls/Knob";
-import { Meter } from "@/components/controls/Meter";
-import { GainReductionMeter } from "@/components/controls/GainReductionMeter";
+import { LiveGainReductionMeter, LiveMeter } from "@/components/controls/LiveMeters";
 import { BypassToggle } from "@/components/controls/BypassToggle";
 import { a11y } from "@/i18n/a11yStrings";
 
@@ -20,10 +18,6 @@ export function DeEsserPanel() {
   const deEsser = useDspStore((s) => s.deEsser);
   const setParam = useDspStore((s) => s.setParam);
   const setBypass = useDspStore((s) => s.setBypass);
-  const sidechainLevel = useEngineStore((s) => s.smoothedMeters.deEsserSidechainDb);
-  const peakSidechain = useEngineStore((s) => s.peakMeters.deEsserSidechainDb);
-  const deEsserReduction = useEngineStore((s) => s.smoothedMeters.deEsserReduction);
-  const peakDeEsserReduction = useEngineStore((s) => s.peakMeters.deEsserReduction);
 
   return (
     <div
@@ -66,9 +60,8 @@ export function DeEsserPanel() {
           {/* Sidechain meter beside Threshold so users can dial threshold
               against the live sibilance envelope. Tick at the current
               threshold value; clamped to the meter's display range. */}
-          <Meter
-            level={sidechainLevel}
-            peakLevel={peakSidechain}
+          <LiveMeter
+            meterKey="deEsserSidechainDb"
             label="SC"
             floor={SIDECHAIN_FLOOR_DB}
             height={60}
@@ -113,9 +106,8 @@ export function DeEsserPanel() {
         </div>
 
         <div className="gr-meter-container">
-          <GainReductionMeter
-            reduction={deEsserReduction}
-            peakReduction={peakDeEsserReduction}
+          <LiveGainReductionMeter
+            meterKey="deEsserReduction"
             maxReduction={12}
             height={60}
             showNumericReadout
