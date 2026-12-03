@@ -6,7 +6,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { useRecordingStore } from "@/store/recordingStore";
+import { MAX_RECORDING_SECONDS, useRecordingStore } from "@/store/recordingStore";
 import { useEngineStore } from "@/store/engineStore";
 import { a11y } from "@/i18n/a11yStrings";
 
@@ -25,6 +25,7 @@ export function RecordPlaybackPanel() {
   const recordingDuration = useRecordingStore((s) => s.recordingDuration);
   const isPlaying = useRecordingStore((s) => s.isPlaying);
   const playbackDeviceId = useRecordingStore((s) => s.playbackDeviceId);
+  const error = useRecordingStore((s) => s.error);
   const startRecording = useRecordingStore((s) => s.startRecording);
   const stopRecording = useRecordingStore((s) => s.stopRecording);
   const playRecording = useRecordingStore((s) => s.playRecording);
@@ -75,7 +76,7 @@ export function RecordPlaybackPanel() {
               opacity: canRecord || isRecording ? 1 : 0.4,
               boxShadow: isRecording ? "0 0 8px var(--color-record-active)" : "none",
             }}
-            onClick={() => (isRecording ? stopRecording() : startRecording(30))}
+            onClick={() => (isRecording ? stopRecording() : startRecording(MAX_RECORDING_SECONDS))}
             disabled={!canRecord && !isRecording}
             aria-label={
               isRecording
@@ -93,7 +94,7 @@ export function RecordPlaybackPanel() {
                   ? "Stop playback before recording"
                   : isRecording
                     ? "Stop recording"
-                    : "Start recording (30s max)"
+                    : `Start recording (${MAX_RECORDING_SECONDS}s max)`
             }
           >
             {isRecording ? (
@@ -210,6 +211,16 @@ export function RecordPlaybackPanel() {
             </Select>
           </div>
         </div>
+
+        {error && (
+          <p
+            role="alert"
+            className="text-[10px] mt-1.5"
+            style={{ color: "var(--color-meter-red)" }}
+          >
+            {error}
+          </p>
+        )}
       </div>
     </div>
   );
