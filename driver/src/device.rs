@@ -2,6 +2,7 @@
 
 use std::ffi::c_void;
 use std::mem;
+use std::ptr;
 
 use coreaudio_sys::*;
 
@@ -12,6 +13,23 @@ use crate::DRIVER_STATE;
 // ---------------------------------------------------------------------------
 // HasProperty
 // ---------------------------------------------------------------------------
+
+/// Streams the device exposes in `scope`: the input stream (what apps record
+/// from), the output stream (what Klaar writes), or both for the global
+/// scope, in the same order as `kAudioObjectPropertyOwnedObjects`.
+fn streams_for_scope(scope: AudioObjectPropertyScope) -> &'static [AudioObjectID] {
+    const INPUT: &[AudioObjectID] = &[constants::INPUT_STREAM_OBJECT_ID];
+    const OUTPUT: &[AudioObjectID] = &[constants::OUTPUT_STREAM_OBJECT_ID];
+    const BOTH: &[AudioObjectID] = &[
+        constants::INPUT_STREAM_OBJECT_ID,
+        constants::OUTPUT_STREAM_OBJECT_ID,
+    ];
+    match scope {
+        kAudioObjectPropertyScopeInput => INPUT,
+        kAudioObjectPropertyScopeOutput => OUTPUT,
+        _ => BOTH,
+    }
+}
 
 pub fn has_property(addr: &AudioObjectPropertyAddress) -> Boolean {
     match addr.mSelector {
@@ -53,7 +71,7 @@ pub fn has_property(addr: &AudioObjectPropertyAddress) -> Boolean {
 
 pub fn is_property_settable(addr: &AudioObjectPropertyAddress) -> Boolean {
     match addr.mSelector {
-        kAudioDevicePropertyNominalSampleRate | kAudioDevicePropertyBufferFrameSize => 1,
+        kAudioDevicePropertyNominalSampleRate => 1,
         _ => 0,
     }
 }
@@ -86,8 +104,7 @@ pub unsafe fn get_property_data_size(
         kAudioDevicePropertyLatency => mem::size_of::<u32>() as u32,
         kAudioDevicePropertySafetyOffset => mem::size_of::<u32>() as u32,
         kAudioDevicePropertyStreams => {
-            // Scope-dependent: input scope returns [3], output scope returns [4]
-            mem::size_of::<AudioObjectID>() as u32
+            mem::size_of_val(streams_for_scope(addr.mScope)) as u32
         }
         kAudioDevicePropertyNominalSampleRate => mem::size_of::<f64>() as u32,
         kAudioDevicePropertyAvailableNominalSampleRates => {
@@ -275,17 +292,12 @@ pub unsafe fn get_property_data(
         }
 
         kAudioDevicePropertyStreams => {
-            let needed = mem::size_of::<AudioObjectID>() as u32;
+            let streams = streams_for_scope(addr.mScope);
+            let needed = mem::size_of_val(streams) as u32;
             if in_data_size < needed {
                 return kAudioHardwareBadPropertySizeError as OSStatus;
             }
-            // Scope-dependent: input returns stream 3, output returns stream 4
-            let stream_id = if addr.mScope == kAudioObjectPropertyScopeInput {
-                constants::INPUT_STREAM_OBJECT_ID
-            } else {
-                constants::OUTPUT_STREAM_OBJECT_ID
-            };
-            *(out_data as *mut AudioObjectID) = stream_id;
+            ptr::copy_nonoverlapping(streams.as_ptr(), out_data as *mut AudioObjectID, streams.len());
             *out_data_size = needed;
         }
 
@@ -328,9 +340,7 @@ pub unsafe fn get_property_data(
             if in_data_size < needed {
                 return kAudioHardwareBadPropertySizeError as OSStatus;
             }
-            *(out_data as *mut u32) = DRIVER_STATE
-                .buffer_frame_size
-                .load(std::sync::atomic::Ordering::Acquire);
+            *(out_data as *mut u32) = constants::DEFAULT_BUFFER_FRAME_SIZE;
             *out_data_size = needed;
         }
 
@@ -462,50 +472,6 @@ pub unsafe fn set_property_data(
             DRIVER_STATE
                 .sample_rate_bits
                 .store(new_rate.to_bits(), std::sync::atomic::Ordering::Release);
-            kAudioHardwareNoError as OSStatus
-        }
-
-        kAudioDevicePropertyBufferFrameSize => {
-            let needed = mem::size_of::<u32>() as u32;
-            if in_data_size < needed {
-                return kAudioHardwareBadPropertySizeError as OSStatus;
-            }
-            let new_size = *(in_data as *const u32);
-            // Clamp to valid range
-            let clamped = new_size.clamp(
-                constants::MIN_BUFFER_FRAME_SIZE,
-                constants::MAX_BUFFER_FRAME_SIZE,
-            );
-
-            // Store pending value and request configuration change via host
-            DRIVER_STATE
-                .pending_buffer_frame_size
-                .store(clamped, std::sync::atomic::Ordering::Release);
-
-            let host = DRIVER_STATE.host.load(std::sync::atomic::Ordering::Acquire);
-            if !host.is_null() {
-                let host_ref = &*host;
-                if let Some(request_fn) = host_ref.RequestDeviceConfigurationChange {
-                    let status = request_fn(
-                        host,
-                        constants::DEVICE_OBJECT_ID,
-                        constants::ACTION_SET_BUFFER_SIZE,
-                        std::ptr::null_mut(),
-                    );
-                    if status != kAudioHardwareNoError as OSStatus {
-                        // Fallback: apply directly
-                        DRIVER_STATE
-                            .buffer_frame_size
-                            .store(clamped, std::sync::atomic::Ordering::Release);
-                    }
-                    return status;
-                }
-            }
-
-            // No host available — apply directly
-            DRIVER_STATE
-                .buffer_frame_size
-                .store(clamped, std::sync::atomic::Ordering::Release);
             kAudioHardwareNoError as OSStatus
         }
 

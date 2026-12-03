@@ -118,9 +118,6 @@ pub struct DriverState {
     /// Current sample rate (f64 bits stored as u64 for atomic access)
     pub sample_rate_bits: std::sync::atomic::AtomicU64,
 
-    /// Current buffer frame size
-    pub buffer_frame_size: AtomicU32,
-
     /// Whether IO is currently running
     pub io_is_running: AtomicBool,
 
@@ -144,9 +141,6 @@ pub struct DriverState {
 
     /// Pending sample rate for configuration change flow (f64 bits as u64)
     pub pending_sample_rate_bits: std::sync::atomic::AtomicU64,
-
-    /// Pending buffer frame size for configuration change flow
-    pub pending_buffer_frame_size: AtomicU32,
 }
 
 // SAFETY: DriverState is safe to share between threads because:
@@ -165,14 +159,12 @@ impl DriverState {
             sample_rate_bits: std::sync::atomic::AtomicU64::new(
                 constants::DEFAULT_SAMPLE_RATE.to_bits(),
             ),
-            buffer_frame_size: AtomicU32::new(constants::DEFAULT_BUFFER_FRAME_SIZE),
             io_is_running: AtomicBool::new(false),
             io_client_count: AtomicU32::new(0),
             clock: UnsafeCell::new(None),
             ring_buffer: UnsafeCell::new(None),
             init_once: std::sync::Once::new(),
             pending_sample_rate_bits: std::sync::atomic::AtomicU64::new(0),
-            pending_buffer_frame_size: AtomicU32::new(0),
         }
     }
 
@@ -444,7 +436,9 @@ unsafe extern "C" fn driver_RemoveDeviceClient(
 }
 
 // ---------------------------------------------------------------------------
-// Configuration change — no-op (format is fixed at 48 kHz / stereo)
+// Configuration change — applies a nominal sample rate requested through
+// SetPropertyData. The HAL owns the IO buffer size for plug-in devices, so
+// that is the only change we ever request.
 // ---------------------------------------------------------------------------
 
 unsafe extern "C" fn driver_PerformDeviceConfigurationChange(
@@ -455,56 +449,34 @@ unsafe extern "C" fn driver_PerformDeviceConfigurationChange(
 ) -> OSStatus {
     driver_log!("PerformDeviceConfigurationChange: action={change_action}");
 
-    match change_action {
-        constants::ACTION_SET_SAMPLE_RATE => {
-            let new_rate_bits = DRIVER_STATE
-                .pending_sample_rate_bits
-                .load(Ordering::Acquire);
-            let new_rate = f64::from_bits(new_rate_bits);
-
-            // Apply the sample rate change
-            DRIVER_STATE
-                .sample_rate_bits
-                .store(new_rate_bits, Ordering::Release);
-
-            // Reset clock (re-anchor + increment seed) since sample rate changed
-            let clock = DRIVER_STATE.get_clock();
-            clock.reset(new_rate);
-
-            // The timeline restarts with the clock, so samples keyed by the
-            // old sample times are meaningless now.
-            let rb = DRIVER_STATE.get_ring_buffer();
-            rb.reset();
-
-            driver_log!("  Sample rate changed to {new_rate}");
-
-            // Notify host that properties changed
-            notify_properties_changed(device_id, &[
-                kAudioDevicePropertyNominalSampleRate,
-            ]);
-        }
-
-        constants::ACTION_SET_BUFFER_SIZE => {
-            let new_size = DRIVER_STATE
-                .pending_buffer_frame_size
-                .load(Ordering::Acquire);
-
-            DRIVER_STATE
-                .buffer_frame_size
-                .store(new_size, Ordering::Release);
-
-            driver_log!("  Buffer frame size changed to {new_size}");
-
-            // Notify host that properties changed
-            notify_properties_changed(device_id, &[
-                kAudioDevicePropertyBufferFrameSize,
-            ]);
-        }
-
-        _ => {
-            driver_log!("  Unknown action {change_action}");
-        }
+    if change_action != constants::ACTION_SET_SAMPLE_RATE {
+        driver_log!("  Unknown action {change_action}");
+        return kAudioHardwareNoError as OSStatus;
     }
+
+    let new_rate_bits = DRIVER_STATE
+        .pending_sample_rate_bits
+        .load(Ordering::Acquire);
+    let new_rate = f64::from_bits(new_rate_bits);
+
+    // Apply the sample rate change
+    DRIVER_STATE
+        .sample_rate_bits
+        .store(new_rate_bits, Ordering::Release);
+
+    // Reset clock (re-anchor + increment seed) since sample rate changed
+    let clock = DRIVER_STATE.get_clock();
+    clock.reset(new_rate);
+
+    // The timeline restarts with the clock, so samples keyed by the
+    // old sample times are meaningless now.
+    let rb = DRIVER_STATE.get_ring_buffer();
+    rb.reset();
+
+    driver_log!("  Sample rate changed to {new_rate}");
+
+    // Notify host that properties changed
+    notify_properties_changed(device_id, &[kAudioDevicePropertyNominalSampleRate]);
 
     kAudioHardwareNoError as OSStatus
 }
@@ -553,18 +525,10 @@ unsafe extern "C" fn driver_AbortDeviceConfigurationChange(
     // SetPropertyData → Request cycle starts from a clean slate. Not strictly
     // necessary (every SetPropertyData writes a fresh pending value before
     // requesting the change) but leaves the state predictable.
-    match change_action {
-        constants::ACTION_SET_SAMPLE_RATE => {
-            DRIVER_STATE
-                .pending_sample_rate_bits
-                .store(0, Ordering::Release);
-        }
-        constants::ACTION_SET_BUFFER_SIZE => {
-            DRIVER_STATE
-                .pending_buffer_frame_size
-                .store(0, Ordering::Release);
-        }
-        _ => {}
+    if change_action == constants::ACTION_SET_SAMPLE_RATE {
+        DRIVER_STATE
+            .pending_sample_rate_bits
+            .store(0, Ordering::Release);
     }
 
     kAudioHardwareNoError as OSStatus

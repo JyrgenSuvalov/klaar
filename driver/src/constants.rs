@@ -81,9 +81,6 @@ pub const FACTORY_UUID: &str = "7B9CFF5D-6BD2-4CB1-B84F-DA58F4D92BCA";
 /// Action: pending sample rate change
 pub const ACTION_SET_SAMPLE_RATE: u64 = 1;
 
-/// Action: pending buffer frame size change
-pub const ACTION_SET_BUFFER_SIZE: u64 = 2;
-
 /// Input stream name
 pub const INPUT_STREAM_NAME: &str = "Klaar Input Stream";
 
