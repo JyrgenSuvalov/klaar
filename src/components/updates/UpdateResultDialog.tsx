@@ -113,9 +113,8 @@ function copyFor(
 export function UpdateResultDialog() {
   const payload = useUpdateResultDialogStore((s) => s.payload);
   const dismiss = useUpdateResultDialogStore((s) => s.dismiss);
-  // Reuse the version cached by the About dialog (see `aboutStore.ts`).
-  // We deliberately do NOT issue our own `get_app_version` IPC — the spec
-  // says "use the existing version source".
+  // Reuse the version cached by the About dialog (see `aboutStore.ts`)
+  // rather than issuing a second `get_app_version` IPC.
   const version = useAboutStore((s) => s.version);
 
   // Auto-dismiss timer — keyed on payload identity so swaps reset it.

@@ -515,7 +515,7 @@ describe("Knob", () => {
     it("normalised position 0.5 yields the geometric midpoint (~4899 Hz)", () => {
       const mid = normToValue(0.5, MIN, MAX, "log");
       expect(mid).toBeCloseTo(GEOMETRIC_MID, 3);
-      // Sanity-check the rounded human-readable midpoint cited in the spec.
+      // Sanity-check the rounded human-readable midpoint.
       expect(Math.round(mid)).toBe(4899);
     });
 
@@ -527,7 +527,7 @@ describe("Knob", () => {
       }
     });
 
-    it("value → position → value is identity for spec-mentioned anchors", () => {
+    it("value → position → value is identity for typical de-esser frequencies", () => {
       for (const value of [2000, 4899, 6000, 8000, 12000]) {
         const norm = valueToNorm(value, MIN, MAX, "log");
         const back = normToValue(norm, MIN, MAX, "log");

@@ -180,8 +180,7 @@ describe("DriverInstallDialog — progressive install copy", () => {
     });
     expect(screen.getByRole("status").textContent).toBe("Installing driver…");
 
-    // `RestartFailed` was retired. Use the surviving `CopyFailed` variant —
-    // the test's intent (cleanup-on-error) is variant-agnostic.
+    // Any failure kind will do: the point is cleanup on error.
     await act(async () => {
       reject({ kind: "CopyFailed", message: "boom" });
       await Promise.resolve();

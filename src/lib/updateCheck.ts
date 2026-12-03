@@ -14,7 +14,7 @@
  * The manual "Check for Updates" trigger lives in the tray menu and runs
  * entirely in Rust.
  *
- * The webview no longer makes any HTTP request to `https://api.github.com`;
+ * The webview makes no HTTP request to `https://api.github.com`;
  * the CSP `connect-src` directive in `tauri.conf.json` does not include it.
  */
 

@@ -11,12 +11,9 @@ interface Props {
 /**
  * Progressive copy shown while `install_driver` is in flight.
  *
- * Historical context: the backend used to poll `coreaudiod` for up to 60 s
- * after copying the bundle, hence the staggered 5 / 20 / 45 s thresholds.
- * Post `drop-coreaudiod-restart-from-install`, install completes as soon as
- * the bundle is on disk + Info.plist verified — typically under 2 s. The
- * later buckets are kept as a defence-in-depth against pathological Mac
- * configurations (e.g., very slow disks) where the file copy itself drags.
+ * Install completes as soon as the bundle is on disk and its Info.plist
+ * verified — typically under 2 s. The later buckets cover pathological
+ * Macs (e.g. very slow disks) where the file copy itself drags.
  *
  * The dialog also explicitly tells the user a reboot will be required next,
  * so the success path transitions to `RebootRequiredDialog` rather than

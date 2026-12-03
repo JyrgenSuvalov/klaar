@@ -127,10 +127,9 @@ describe("onboarding/persistence", () => {
       warn.mockRestore();
     });
 
-    it("rejects retired install-error kinds (RestartFailed/DeviceNotAppeared)", () => {
-      // Migration coverage: an entry written by an older build must be wiped,
-      // not rehydrated, so the user lands on a fresh gate evaluation rather
-      // than a dead screen kind.
+    it("rejects unknown install-error kinds", () => {
+      // An entry whose error kind the dialogs don't know must be wiped, not
+      // rehydrated, so the user lands on a fresh gate evaluation.
       for (const legacy of ["RestartFailed", "DeviceNotAppeared"]) {
         sessionStorage.setItem(
           STORAGE_KEY_ACTIVE_SCREEN,

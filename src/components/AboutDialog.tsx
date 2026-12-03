@@ -45,8 +45,7 @@ export function AboutDialog() {
   const setVersion = useAboutStore((s) => s.setVersion);
 
   // Fetch the running binary's version once on first open and cache it for
-  // the session. Subsequent opens MUST NOT re-invoke (spec scenario "Version
-  // is fetched once per session").
+  // the session; it can't change while the app runs, so later opens reuse it.
   useEffect(() => {
     if (aboutOpen && version === null) {
       void invoke<string>("get_app_version")

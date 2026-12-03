@@ -3,7 +3,7 @@
  *
  * Coverage:
  *   - The store-backed event flow (calling `openAbout()` renders the dialog)
- *   - Each link/icon button click invokes `openUrl` with the spec's exact URL
+ *   - Each link/icon button click invokes `openUrl` with its URL
  *   - Escape closes the About dialog without disturbing an underlying ModalShell
  *   - Escape closes the dialog (`aboutOpen === false`)
  *   - `get_app_version` is invoked exactly once across two open/close/open

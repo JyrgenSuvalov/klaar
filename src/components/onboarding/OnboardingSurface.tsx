@@ -14,7 +14,7 @@ import {
 import type { InstallError, OnboardingScreen } from "./types";
 
 interface Props {
-  /** Initial screen selected by the enumeration gate (D2 in the design). */
+  /** Initial screen selected by the enumeration gate. */
   initialScreen: OnboardingScreen;
   /**
    * Called when the onboarding flow completes and the user should be dropped
@@ -33,12 +33,11 @@ interface Props {
  * State machine owner for the onboarding / repair surface.
  *
  * Screens:
- *   install-needed   — first-launch install prompt (D2 scenario A)
+ *   install-needed   — first-launch install prompt
  *   post-install-apps — configure-conferencing-apps screen
- *   load-pending     — driver on disk, not enumerable (D2 scenario C / D3 timeout)
- *   install-failure  — CopyFailed dialog (D5; RestartFailed retired when
- *                      install stopped touching coreaudiod)
- *   update-required  — MIN_DRIVER_VERSION gate (D6)
+ *   load-pending     — driver on disk, not enumerable
+ *   install-failure  — CopyFailed dialog
+ *   update-required  — MIN_DRIVER_VERSION gate
  *   update-available — optional update to the newer driver shipped in the app
  *   reboot-required  — post-install reboot prompt; backed by file-store, not
  *                      sessionStorage
@@ -58,8 +57,8 @@ export function OnboardingSurface({
 
   // Wrap setScreen so every transition keeps sessionStorage in sync.
   // `persistScreen` writes only for terminal screens; `clearPersistedScreen`
-  // is called explicitly on transitions out of those (Try Again, success).
-  // See `onboarding-resilience` spec for rationale.
+  // is called explicitly on transitions out of those (Try Again, success),
+  // so a webview reload mid-onboarding doesn't lose an actionable error.
   const setScreenAndPersist = useCallback((next: OnboardingScreen) => {
     persistScreen(next);
     setScreen(next);
@@ -74,16 +73,15 @@ export function OnboardingSurface({
   }, [onDismiss]);
 
   // Post-install: write the file-backed reboot-pending flag, then transition
-  // to the reboot prompt. Install-success no longer routes to
-  // `post-install-apps` directly — the user must reboot before Klaar
-  // Virtual Mic becomes an active CoreAudio device.
+  // to the reboot prompt — the user must reboot before Klaar Virtual Mic
+  // becomes an active CoreAudio device.
   //
   // First-install vs update split:
   //   - First-install also sets `pendingPostInstallApps`, so the enumeration
   //     gate routes the user through the conferencing-apps screen exactly
   //     once after they come back from the reboot. Without this flag the
-  //     screen is unreachable on the modern install path (the rebootPending
-  //     auto-clear lands the user on main UI directly).
+  //     screen is unreachable (the rebootPending auto-clear lands the user
+  //     on main UI directly).
   //   - The update path skips `pendingPostInstallApps` — repeat users have
   //     already configured their apps and don't need the screen again.
   const handleFirstInstallSuccess = () => {

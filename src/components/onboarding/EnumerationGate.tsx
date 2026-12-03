@@ -32,7 +32,8 @@ interface GateState {
 }
 
 /**
- * Fail-hard enumeration gate (design D1).
+ * Fail-hard enumeration gate: the main UI only renders once the driver is
+ * installed, loaded and new enough.
  *
  * Rules:
  *   - On mount, on `audio://devices-changed`, and on window focus, call
