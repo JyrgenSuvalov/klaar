@@ -33,7 +33,7 @@ export function ProfileSelector() {
       </SelectTrigger>
       <SelectContent>
         {profiles.length === 0 ? (
-          <div className="px-2 py-1.5 text-xs text-[--color-text-secondary]">
+          <div className="px-2 py-1.5 text-xs text-[var(--color-text-secondary)]">
             No profiles
           </div>
         ) : (

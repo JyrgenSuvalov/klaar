@@ -1,7 +1,6 @@
 import { useDspStore } from "@/store/dspStore";
-import { useEngineStore } from "@/store/engineStore";
 import { Knob } from "@/components/controls/Knob";
-import { GainReductionMeter } from "@/components/controls/GainReductionMeter";
+import { LiveGainReductionMeter } from "@/components/controls/LiveMeters";
 import { BypassToggle } from "@/components/controls/BypassToggle";
 import { a11y } from "@/i18n/a11yStrings";
 
@@ -9,8 +8,6 @@ export function CompressorPanel() {
   const comp = useDspStore((s) => s.compressor);
   const setParam = useDspStore((s) => s.setParam);
   const setBypass = useDspStore((s) => s.setBypass);
-  const compReduction = useEngineStore((s) => s.smoothedMeters.compressorReduction);
-  const peakCompReduction = useEngineStore((s) => s.peakMeters.compressorReduction);
 
   return (
     <div
@@ -82,9 +79,8 @@ export function CompressorPanel() {
         </div>
 
         <div className="gr-meter-container">
-          <GainReductionMeter
-            reduction={compReduction}
-            peakReduction={peakCompReduction}
+          <LiveGainReductionMeter
+            meterKey="compressorReduction"
             maxReduction={30}
             height={60}
             ariaLabel="Compressor gain reduction"

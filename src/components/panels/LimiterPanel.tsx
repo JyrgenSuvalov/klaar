@@ -1,7 +1,6 @@
 import { useDspStore } from "@/store/dspStore";
-import { useEngineStore } from "@/store/engineStore";
 import { Knob } from "@/components/controls/Knob";
-import { GainReductionMeter } from "@/components/controls/GainReductionMeter";
+import { LiveGainReductionMeter } from "@/components/controls/LiveMeters";
 import { BypassToggle } from "@/components/controls/BypassToggle";
 import { a11y } from "@/i18n/a11yStrings";
 
@@ -9,8 +8,6 @@ export function LimiterPanel() {
   const lim = useDspStore((s) => s.limiter);
   const setParam = useDspStore((s) => s.setParam);
   const setBypass = useDspStore((s) => s.setBypass);
-  const limReduction = useEngineStore((s) => s.smoothedMeters.limiterReduction);
-  const peakLimReduction = useEngineStore((s) => s.peakMeters.limiterReduction);
 
   return (
     <div
@@ -52,9 +49,8 @@ export function LimiterPanel() {
         </div>
 
         <div className="gr-meter-container">
-          <GainReductionMeter
-            reduction={limReduction}
-            peakReduction={peakLimReduction}
+          <LiveGainReductionMeter
+            meterKey="limiterReduction"
             maxReduction={20}
             height={60}
             ariaLabel="Limiter gain reduction"

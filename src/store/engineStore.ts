@@ -87,10 +87,12 @@ interface EngineState {
   isStreaming: boolean;
   engineError: EngineError;
 
-  // Meters — raw values from IPC
+  // Meters — raw values from IPC. Replaced only when a reading differs.
   meters: MeterData;
 
-  // Meters — smoothed (exponential decay) for display
+  // Meters — smoothed (exponential decay) for display. Replaced only when a
+  // value changed, so subscribers stay quiet in steady state; components
+  // should select a single scalar (see `LiveMeters.tsx`), never the object.
   smoothedMeters: MeterData;
 
   // Peak hold values (highest smoothed value, held for ~1.5s then decaying)
@@ -106,8 +108,7 @@ interface EngineState {
   // and NOT part of profiles — every fresh launch is unmuted.
   muted: boolean;
 
-  // Internal — polling handle
-  _pollingRafId: number | null;
+  // Internal — event listener handles
   _disconnectUnlisten: UnlistenFn | null;
   _devicesChangedUnlisten: UnlistenFn | null;
   _muteChangedUnlisten: UnlistenFn | null;
@@ -147,14 +148,38 @@ interface EngineActions {
 
 // ── Smoothing constants ────────────────────────────────────────────────────
 
-// Target: decay from 0 dBFS to -40 dBFS in ~1.5 s at 60 fps (90 frames).
-// Per-frame decay coefficient: e^(-1 / 90) ≈ 0.9889
-const DECAY_COEFF = Math.exp(-1 / 90);
+// All ballistics are expressed in wall-clock time and scaled by each frame's
+// real duration, so meters behave the same on 60 Hz, 120 Hz ProMotion, or a
+// throttled background webview.
 
-// Peak hold: ~1.5 s at 60 fps
-const PEAK_HOLD_FRAMES = 90;
-// Peak decay rate in dB per frame (after hold expires)
-const PEAK_FALL_DB = 0.2;
+// Exponential release time constant: the smoothed value covers ~63 % of the
+// gap to the raw value every 1.5 s.
+const DECAY_TAU_MS = 1500;
+
+// Once the smoothed value is this close to the raw value, snap to it so the
+// exponential tail ends and the store stops publishing changes.
+const SETTLE_EPSILON_DB = 0.01;
+
+// Below these, meters draw nothing distinguishable from silence: every level
+// meter's display floor is -60 dBFS, and gain-reduction meters show "0" and
+// no peak marker under 0.1 dB. Values on the silent side of both snap
+// straight to their target instead of publishing an invisible tail (the
+// release from -60 to the -96 silence value alone would take ~12 s).
+const LEVEL_DISPLAY_FLOOR_DB = -60;
+const GR_DISPLAY_FLOOR_DB = 0.1;
+
+// Peak hold duration before the marker starts falling.
+const PEAK_HOLD_MS = 1500;
+// Peak fall rate after the hold expires.
+const PEAK_FALL_DB_PER_MS = 12 / 1000;
+
+// Minimum spacing between `get_meters` IPC calls (~20 Hz). Smoothing still
+// runs every frame for visual continuity.
+const METER_IPC_INTERVAL_MS = 50;
+
+// Frame duration assumed for the first frame after polling starts, when
+// there is no previous timestamp to diff against.
+const NOMINAL_FRAME_MS = 1000 / 60;
 
 // ── Default meter values ───────────────────────────────────────────────────
 
@@ -195,7 +220,7 @@ const _peakValue: Record<MeterKey, number> = {
   limiterReduction: 0,
 };
 
-/** Remaining hold frames per meter */
+/** Remaining peak-hold time per meter, in ms */
 const _peakHold: Record<MeterKey, number> = {
   inputLevel: 0,
   outputLevel: 0,
@@ -290,6 +315,85 @@ export function _resetSmoothingForTest(): void {
   _clipOutput.lastClearedAt = -Infinity;
 }
 
+/** Whether `value` is on the silent side of what the meter can display. */
+function belowDisplayFloor(isLevelMeter: boolean, value: number): boolean {
+  return isLevelMeter
+    ? value <= LEVEL_DISPLAY_FLOOR_DB
+    : Math.abs(value) <= GR_DISPLAY_FLOOR_DB;
+}
+
+/**
+ * Advance smoothing and peak-hold state by `dtMs` of wall-clock time toward
+ * the latest raw reading. Mutates the module-level `_smoothed` / `_peakValue`
+ * / `_peakHold` state.
+ */
+function advanceMeterBallistics(raw: MeterData, dtMs: number): void {
+  const decay = Math.exp(-dtMs / DECAY_TAU_MS);
+  for (const key of METER_KEYS) {
+    const rawVal = raw[key];
+    const prev = _smoothed[key];
+
+    // Level meters: higher raw = louder (closer to 0), so "attack" is rawVal > prev.
+    // GR meters: raw values are 0 or negative; more negative = more reduction,
+    // so "attack" is a larger absolute magnitude.
+    const isLevelMeter = LEVEL_METERS.has(key);
+    const isAttack = isLevelMeter
+      ? rawVal > prev
+      : Math.abs(rawVal) >= Math.abs(prev);
+
+    if (isAttack) {
+      // Instant attack — snap to raw value
+      _smoothed[key] = rawVal;
+    } else {
+      // Exponential decay toward the raw value
+      const next = prev * decay + rawVal * (1 - decay);
+      const settled =
+        Math.abs(next - rawVal) < SETTLE_EPSILON_DB ||
+        (belowDisplayFloor(isLevelMeter, next) && belowDisplayFloor(isLevelMeter, rawVal));
+      _smoothed[key] = settled ? rawVal : next;
+    }
+
+    // Peak hold tracking
+    const smoothedVal = _smoothed[key];
+    const prevPeak = _peakValue[key];
+
+    // Same direction logic: louder level = larger value; more GR = larger magnitude
+    if (isLevelMeter ? smoothedVal > prevPeak : Math.abs(smoothedVal) >= Math.abs(prevPeak)) {
+      _peakValue[key] = smoothedVal;
+      _peakHold[key] = PEAK_HOLD_MS;
+    } else if (_peakHold[key] > 0) {
+      _peakHold[key] = Math.max(0, _peakHold[key] - dtMs);
+    } else {
+      // Fall toward the current level, never past it: a marker that dipped
+      // below a steady level would be re-captured and dip again every hold
+      // period, flickering and republishing forever.
+      const fall = PEAK_FALL_DB_PER_MS * dtMs;
+      const next = isLevelMeter
+        ? Math.max(-96, smoothedVal, _peakValue[key] - fall)
+        : // GR meters: decay toward 0 (no reduction)
+          Math.min(0, smoothedVal, _peakValue[key] + fall);
+      // A marker below the display floor is invisible; join the level.
+      _peakValue[key] = belowDisplayFloor(isLevelMeter, next) ? smoothedVal : next;
+    }
+  }
+}
+
+function sameMeters(a: MeterData, b: MeterData): boolean {
+  for (const key of METER_KEYS) {
+    if (a[key] !== b[key]) return false;
+  }
+  return true;
+}
+
+// The polling loop's RAF handle. Kept out of store state: it is
+// bookkeeping, and writing it every frame would notify every subscriber.
+let _pollingRafId: number | null = null;
+
+/** Whether the meter polling loop is running. FOR TESTS ONLY. */
+export function _isMeterPollingForTest(): boolean {
+  return _pollingRafId !== null;
+}
+
 // ── Store ──────────────────────────────────────────────────────────────────
 
 export const useEngineStore = create<EngineState & EngineActions>((set, get) => ({
@@ -305,7 +409,6 @@ export const useEngineStore = create<EngineState & EngineActions>((set, get) => 
   peakMeters: { ...SILENCE_METERS },
   clipEvents: { inputClipCount: 0, outputClipCount: 0 },
   muted: false,
-  _pollingRafId: null,
   _disconnectUnlisten: null,
   _devicesChangedUnlisten: null,
   _muteChangedUnlisten: null,
@@ -369,119 +472,82 @@ export const useEngineStore = create<EngineState & EngineActions>((set, get) => 
   },
 
   startMeterPolling: () => {
-    const { _pollingRafId } = get();
     if (_pollingRafId !== null) return; // already polling
 
-    // Throttle IPC calls: fetch raw meters every ~3 frames (~20 Hz) to reduce
-    // overhead; apply smoothing every frame for visual continuity.
-    let ipcFrameCounter = 0;
+    let lastFrameAt: number | null = null;
+    let lastIpcAt = -Infinity;
+    let ipcInFlight = false;
 
-    // Async inner function handles IPC; synchronous outer poll satisfies RAF's void signature.
     let _firstNonSilenceLogged = false;
     const fetchMeters = async () => {
-      if (ipcFrameCounter % 3 === 0) {
-        try {
-          const raw = await invoke<MeterData>("get_meters");
-          set({ meters: raw });
-          // One-time log when we first receive a non-silence input level so it is
-          // easy to verify in DevTools that the IPC pipeline is working end-to-end.
-          if (import.meta.env.DEV && !_firstNonSilenceLogged && raw.inputLevel > -90) {
-            _firstNonSilenceLogged = true;
-            console.debug("[Klaar] First non-silence meter reading:", raw);
-          }
-        } catch (err) {
-          // Unexpected — get_meters is a plain command that never returns Err.
-          // Log once so the issue is visible in DevTools.
-          console.error("[Klaar] get_meters IPC failed:", err);
+      ipcInFlight = true;
+      try {
+        const raw = await invoke<MeterData>("get_meters");
+        if (!sameMeters(raw, get().meters)) set({ meters: raw });
+        // One-time log when we first receive a non-silence input level so it is
+        // easy to verify in DevTools that the IPC pipeline is working end-to-end.
+        if (import.meta.env.DEV && !_firstNonSilenceLogged && raw.inputLevel > -90) {
+          _firstNonSilenceLogged = true;
+          console.debug("[Klaar] First non-silence meter reading:", raw);
         }
+      } catch (err) {
+        // Unexpected — get_meters is a plain command that never returns Err.
+        // Log once so the issue is visible in DevTools.
+        console.error("[Klaar] get_meters IPC failed:", err);
+      } finally {
+        ipcInFlight = false;
       }
     };
 
-    const poll = () => {
-      // Fire-and-forget IPC fetch (throttled to ~20 Hz)
-      void fetchMeters();
-      ipcFrameCounter++;
+    const poll = (now: number) => {
+      _pollingRafId = requestAnimationFrame(poll);
 
-      const raw = get().meters;
+      const dtMs = lastFrameAt === null ? NOMINAL_FRAME_MS : Math.max(0, now - lastFrameAt);
+      lastFrameAt = now;
 
-      // Apply exponential decay smoothing: instant attack (rise), decay on fall
-      for (const key of METER_KEYS) {
-        const rawVal = raw[key];
-        const prev = _smoothed[key];
-
-        // Level meters: higher raw = louder (closer to 0), so "attack" is rawVal > prev.
-        // GR meters: raw values are 0 or negative; more negative = more reduction,
-        // so "attack" is a larger absolute magnitude.
-        const isLevelMeter = LEVEL_METERS.has(key);
-        const isAttack = isLevelMeter
-          ? rawVal > prev
-          : Math.abs(rawVal) >= Math.abs(prev);
-
-        if (isAttack) {
-          // Instant attack — snap to raw value
-          _smoothed[key] = rawVal;
-        } else {
-          // Exponential decay toward the raw value
-          _smoothed[key] = prev * DECAY_COEFF + rawVal * (1 - DECAY_COEFF);
-        }
-
-        // Peak hold tracking
-        const smoothedVal = _smoothed[key];
-        const prevPeak = _peakValue[key];
-
-        // Same direction logic: louder level = larger value; more GR = larger magnitude
-        if (isLevelMeter ? smoothedVal > prevPeak : Math.abs(smoothedVal) >= Math.abs(prevPeak)) {
-          _peakValue[key] = smoothedVal;
-          _peakHold[key] = PEAK_HOLD_FRAMES;
-        } else if (_peakHold[key] > 0) {
-          _peakHold[key]--;
-        } else {
-          // Decay peak back toward floor/zero
-          if (isLevelMeter) {
-            _peakValue[key] = Math.max(-96, _peakValue[key] - PEAK_FALL_DB);
-          } else {
-            // GR meters: decay toward 0 (no reduction)
-            _peakValue[key] = Math.min(0, _peakValue[key] + PEAK_FALL_DB);
-          }
-        }
+      // Fire-and-forget IPC fetch, throttled and never overlapping.
+      if (!ipcInFlight && now - lastIpcAt >= METER_IPC_INTERVAL_MS) {
+        lastIpcAt = now;
+        void fetchMeters();
       }
+
+      advanceMeterBallistics(get().meters, dtMs);
 
       // ── Clip detection (a11y) ────────────────────────────────────────
       // Run AFTER smoothing/peak so the latest peak is used. Increment
       // counters only on rising-edge transitions; the alert component
       // watches the counters and announces on change.
-      const now =
-        typeof performance !== "undefined" ? performance.now() : Date.now();
       const inputFired = _stepClipState(_clipInput, _peakValue.inputLevel, now);
       const outputFired = _stepClipState(_clipOutput, _peakValue.outputLevel, now);
 
-      // Commit smoothed + peak values AND schedule the next frame in a single
-      // batched Zustand update (one subscriber notification per frame).
-      const update: Partial<EngineState> = {
-        smoothedMeters: { ..._smoothed },
-        peakMeters: { ..._peakValue },
-        _pollingRafId: requestAnimationFrame(poll),
-      };
+      // Publish only what changed, in one batched update, so steady state
+      // (silence, or a held level) costs subscribers nothing.
+      const state = get();
+      const update: Partial<EngineState> = {};
+      if (!sameMeters(_smoothed, state.smoothedMeters)) {
+        update.smoothedMeters = { ..._smoothed };
+      }
+      if (!sameMeters(_peakValue, state.peakMeters)) {
+        update.peakMeters = { ..._peakValue };
+      }
       if (inputFired || outputFired) {
-        const prev = get().clipEvents;
         update.clipEvents = {
-          inputClipCount: prev.inputClipCount + (inputFired ? 1 : 0),
-          outputClipCount: prev.outputClipCount + (outputFired ? 1 : 0),
+          inputClipCount: state.clipEvents.inputClipCount + (inputFired ? 1 : 0),
+          outputClipCount: state.clipEvents.outputClipCount + (outputFired ? 1 : 0),
         };
       }
-      set(update);
+      if (Object.keys(update).length > 0) set(update);
     };
 
-    // Kick off first frame and immediately store the ID so the guard works for
-    // any synchronous re-entrant calls before the first callback fires.
-    set({ _pollingRafId: requestAnimationFrame(poll) });
+    // Store the ID immediately so the guard works for any synchronous
+    // re-entrant calls before the first callback fires.
+    _pollingRafId = requestAnimationFrame(poll);
   },
 
   stopMeterPolling: () => {
-    const { _pollingRafId } = get();
     if (_pollingRafId !== null) {
       cancelAnimationFrame(_pollingRafId);
-      set({ _pollingRafId: null });
+      _pollingRafId = null;
     }
   },
 

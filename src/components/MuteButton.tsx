@@ -47,18 +47,17 @@ export function MuteButton() {
           ? // Muted: lit red — bg, border, and icon all share the meter-red
             // accent so the state reads at a glance without needing the
             // strikethrough glyph alone to carry the meaning.
-            "bg-[--color-meter-red]/15 border-[--color-meter-red]/60 text-[--color-meter-red] " +
-              "hover:bg-[--color-meter-red]/25 focus-visible:ring-[--color-meter-red]/60"
+            "bg-[var(--color-meter-red)]/15 border-[var(--color-meter-red)]/60 text-[var(--color-meter-red)] " +
+              "hover:bg-[var(--color-meter-red)]/25 focus-visible:ring-[var(--color-meter-red)]/60"
           : // Unmuted: neutral — uses the shared `--color-control-*`
             // chrome so it stays visually in lockstep with select
             // triggers and other header pills. Override only the
             // resting text colour (we want secondary while idle, then
             // primary on hover for affordance).
-            "bg-[--color-control-bg] border-[--color-control-border] text-[--color-text-secondary] " +
-              "hover:bg-[--color-control-bg-hover] hover:text-[--color-text-primary] " +
-              "focus-visible:ring-[--color-accent]/60",
+            "bg-[var(--color-control-bg)] border-[var(--color-control-border)] text-[var(--color-text-secondary)] " +
+              "hover:bg-[var(--color-control-bg-hover)] hover:text-[var(--color-text-primary)] " +
+              "focus-visible:ring-[var(--color-accent)]/60",
       ].join(" ")}
-      data-muted={muted ? "true" : "false"}
     >
       {muted ? (
         <MicOffIcon className="w-3.5 h-3.5" />

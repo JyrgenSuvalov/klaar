@@ -18,11 +18,11 @@ const SelectTrigger = React.forwardRef<
       // select trigger (and matching button-style controls like
       // MuteButton / ProcessingToggle) reads the same. Per-component
       // sizing and content layout still come from `className`.
-      "flex h-9 w-full items-center justify-between rounded-md border border-[--color-control-border] bg-[--color-control-bg] px-3 py-2 text-sm text-[--color-text-primary] shadow-sm transition-colors",
-      "hover:bg-[--color-control-bg-hover]",
-      "placeholder:text-[--color-text-secondary]",
-      "focus:outline-none focus:ring-1 focus:ring-[--color-accent]",
-      "disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-[--color-control-bg]",
+      "flex h-9 w-full items-center justify-between rounded-md border border-[var(--color-control-border)] bg-[var(--color-control-bg)] px-3 py-2 text-sm text-[var(--color-text-primary)] shadow-sm transition-colors",
+      "hover:bg-[var(--color-control-bg-hover)]",
+      "placeholder:text-[var(--color-text-secondary)]",
+      "focus:outline-none focus:ring-1 focus:ring-[var(--color-accent)]",
+      "disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-[var(--color-control-bg)]",
       "[&>span]:line-clamp-1",
       className,
     )}
@@ -107,7 +107,7 @@ const SelectLabel = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <SelectPrimitive.Label
     ref={ref}
-    className={cn("px-2 py-1.5 text-xs font-semibold text-[--color-text-secondary]", className)}
+    className={cn("px-2 py-1.5 text-xs font-semibold text-[var(--color-text-secondary)]", className)}
     {...props}
   />
 ));
@@ -122,7 +122,7 @@ const SelectItem = React.forwardRef<
     className={cn(
       "select-option",
       "relative flex w-full cursor-default select-none items-center rounded-sm py-1.5 pl-2 pr-8 text-sm outline-none",
-      "focus:bg-[--color-accent]",
+      "focus:bg-[var(--color-accent)]",
       "data-[disabled]:pointer-events-none data-[disabled]:opacity-50",
       className,
     )}
@@ -144,7 +144,7 @@ const SelectSeparator = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <SelectPrimitive.Separator
     ref={ref}
-    className={cn("-mx-1 my-1 h-px bg-[--color-border]", className)}
+    className={cn("-mx-1 my-1 h-px bg-[var(--color-border)]", className)}
     {...props}
   />
 ));

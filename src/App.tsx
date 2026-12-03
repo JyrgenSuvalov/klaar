@@ -8,7 +8,7 @@ import { HotkeyWarningBanner } from "@/components/HotkeyWarningBanner";
 import { ProfileSelector } from "@/components/ProfileSelector";
 import { ProfileActions } from "@/components/ProfileActions";
 import { SettingsPanel } from "@/components/SettingsPanel";
-import { Meter } from "@/components/controls/Meter";
+import { LiveMeter } from "@/components/controls/LiveMeters";
 import { ClipAlert } from "@/components/ClipAlert";
 import { NoiseGatePanel } from "@/components/panels/NoiseGatePanel";
 import { DeEsserPanel } from "@/components/panels/DeEsserPanel";
@@ -32,8 +32,6 @@ export default function App() {
   const clearError = useEngineStore((s) => s.clearError);
   const reconnect = useEngineStore((s) => s.reconnect);
   const selectedInputUid = useEngineStore((s) => s.selectedInputUid);
-  const smoothedMeters = useEngineStore((s) => s.smoothedMeters);
-  const peakMeters = useEngineStore((s) => s.peakMeters);
   const processingEnabled = useEngineStore((s) => s.processingEnabled);
 
   // Auto-recover from persistent mic-permission denial when the user grants
@@ -100,9 +98,8 @@ export default function App() {
 
             {/* I/O meters — right-aligned */}
             <div className="flex items-end gap-2 pb-0.5 shrink-0">
-              <Meter
-                level={smoothedMeters.inputLevel}
-                peakLevel={peakMeters.inputLevel}
+              <LiveMeter
+                meterKey="inputLevel"
                 label="IN"
                 ariaLabel="Input level"
                 floor={-60}
@@ -110,9 +107,8 @@ export default function App() {
                 height={32}
                 ticks={false}
               />
-              <Meter
-                level={smoothedMeters.outputLevel}
-                peakLevel={peakMeters.outputLevel}
+              <LiveMeter
+                meterKey="outputLevel"
                 label="OUT"
                 ariaLabel="Output level"
                 floor={-60}

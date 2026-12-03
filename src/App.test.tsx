@@ -1,5 +1,5 @@
 import { vi } from "vitest";
-import { render } from "@testing-library/react";
+import { act, render } from "@testing-library/react";
 
 // ── Mocks ──────────────────────────────────────────────────────────────────
 //
@@ -47,11 +47,23 @@ vi.mock("@/components/ProfileActions", () => ({
 vi.mock("@/components/SettingsPanel", () => ({
   SettingsPanel: () => <div />,
 }));
+// Render probes: how often App's children render, and what the meters draw.
+const probe = vi.hoisted(() => ({
+  panelRenders: 0,
+  meterLevels: [] as number[],
+}));
+
 vi.mock("@/components/controls/Meter", () => ({
-  Meter: () => <div data-testid="meter" />,
+  Meter: ({ level }: { level: number }) => {
+    probe.meterLevels.push(level);
+    return <div data-testid="meter" />;
+  },
 }));
 vi.mock("@/components/panels/NoiseGatePanel", () => ({
-  NoiseGatePanel: () => <div />,
+  NoiseGatePanel: () => {
+    probe.panelRenders++;
+    return <div />;
+  },
 }));
 vi.mock("@/components/panels/DeEsserPanel", () => ({
   DeEsserPanel: () => <div />,
@@ -98,5 +110,26 @@ describe("App error banners", () => {
     expect(
       alerts.some((el) => el.textContent?.includes("Failed to save profile")),
     ).toBe(true);
+  });
+});
+
+describe("App meter updates", () => {
+  it("re-render only the meters, not App or its panels", () => {
+    render(<App />);
+    probe.panelRenders = 0;
+    probe.meterLevels = [];
+
+    act(() => {
+      const { smoothedMeters, peakMeters } = useEngineStore.getState();
+      useEngineStore.setState({
+        smoothedMeters: { ...smoothedMeters, inputLevel: -12.5 },
+        peakMeters: { ...peakMeters, inputLevel: -10 },
+      });
+    });
+
+    // The input meter redrew with the new level...
+    expect(probe.meterLevels).toContain(-12.5);
+    // ...and App did not re-render (it would re-render every child panel).
+    expect(probe.panelRenders).toBe(0);
   });
 });
