@@ -27,9 +27,10 @@
 //!    call `sync(&[AudioDeviceID])` on enumeration changes to
 //!    register/unregister per-device listeners.
 //!
-//! On `Drop`, every active listener is unregistered from CoreAudio, the
-//! worker thread is signalled to exit and joined, and the boxed callback
-//! data is reclaimed.
+//! The client data CoreAudio passes to the callback is a pointer into the
+//! worker's `Arc<Signal>`. On `Drop`, every registration is removed from
+//! CoreAudio first; only then is the `DebouncedWorker` (and with it the
+//! `Signal`) stopped and joined, so no callback can see a freed `Signal`.
 
 use coreaudio::sys::{
     kAudioDevicePropertyNominalSampleRate,
