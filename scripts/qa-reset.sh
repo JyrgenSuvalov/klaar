@@ -43,7 +43,7 @@ for arg in "$@"; do
     --keep-tcc) KEEP_TCC=1 ;;
     --keep-app) KEEP_APP=1 ;;
     -h|--help)
-      sed -n '2,/^set -/p' "$0" | sed 's/^# \{0,1\}//' | head -n -1
+      sed -n '2,/^set -/p' "$0" | sed 's/^# \{0,1\}//' | sed '$d'
       exit 0
       ;;
     *)
@@ -130,23 +130,12 @@ if [[ $KEEP_DRIVER -eq 0 ]]; then
     echo "[qa-reset] removing driver (sudo) — you may be prompted for your password"
     sudo rm -rf "$DRIVER_PATH"
     # Restart coreaudiod so its HAL plug-in cache is rescanned and the
-    # Klaar device disappears from system enumeration.
-    #
-    # Strategy: try `launchctl kickstart` first — it's the cleaner reload
-    # path. SIP blocks it on system services on most modern Macs (returns
-    # 150: Operation not permitted), so fall back to `killall coreaudiod`
-    # under launchd's auto-respawn.
-    #
-    # `killall` is normally dangerous here: if a malformed
-    # `.driver` bundle is sitting in HAL when coreaudiod respawns, the
-    # rescan can peg CPU. That pathology requires a broken bundle to be
-    # PRESENT, though — and we just deleted the only one we care about
-    # one line above. The HAL dir is now in a known-clean state, so
-    # respawning coreaudiod is safe.
-    if ! sudo launchctl kickstart -k system/com.apple.audio.coreaudiod 2>/dev/null; then
-      echo "[qa-reset] launchctl kickstart blocked by SIP — falling back to killall (safe: HAL is clean)"
-      sudo killall coreaudiod || true
-    fi
+    # Klaar device disappears from system enumeration. This is a dev/QA
+    # tool, so it may restart coreaudiod where shipped paths ask for a
+    # reboot instead. Plain `killall` (SIGTERM) lets coreaudiod tear down
+    # its XPC connections before launchd respawns it; never use `-9` (see
+    # driver/dev-install.sh).
+    sudo killall coreaudiod 2>/dev/null || true
   else
     echo "[qa-reset] driver already absent at $DRIVER_PATH"
   fi
@@ -182,6 +171,6 @@ fi
 
 echo
 echo "[qa-reset] Done. Mac is back to a never-launched-Klaar state."
-[[ $KEEP_DRIVER -eq 1 ]] && echo "[qa-reset] driver bundle was preserved (--keep-driver)."
-[[ $KEEP_TCC -eq 1 ]]    && echo "[qa-reset] TCC mic grant was preserved (--keep-tcc)."
-[[ $KEEP_APP -eq 1 ]]    && echo "[qa-reset] app bundle was preserved (--keep-app)."
+if [[ $KEEP_DRIVER -eq 1 ]]; then echo "[qa-reset] driver bundle was preserved (--keep-driver)."; fi
+if [[ $KEEP_TCC -eq 1 ]];    then echo "[qa-reset] TCC mic grant was preserved (--keep-tcc)."; fi
+if [[ $KEEP_APP -eq 1 ]];    then echo "[qa-reset] app bundle was preserved (--keep-app)."; fi
