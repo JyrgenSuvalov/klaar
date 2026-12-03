@@ -219,10 +219,7 @@ pub fn init_tray<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::erro
     // The right-click context menu. `update_check::register` runs after
     // this and only changes the menu through `rebuild_for_update_status`,
     // so building for `Idle` here is the startup menu.
-    let visible = app
-        .get_webview_window("main")
-        .and_then(|w| w.is_visible().ok())
-        .unwrap_or(false);
+    let visible = main_window_visible(app);
     let menu = build_menu_for_status(
         app,
         &app.package_info().version.to_string(),
@@ -760,10 +757,7 @@ pub fn rebuild_for_update_status<R: Runtime>(app: &AppHandle<R>, status: &Update
         return;
     };
     let muted = handle.dsp_params.is_muted();
-    let visible = app
-        .get_webview_window("main")
-        .and_then(|w| w.is_visible().ok())
-        .unwrap_or(true);
+    let visible = main_window_visible(app);
     let last_manual = app
         .try_state::<update_check::UpdateCheckHandle>()
         .map(|h| h.last_manual_terminal())
@@ -910,6 +904,14 @@ pub fn check_item_for(
         UpdateStatus::Error { .. } if last_manual_terminal => ("Couldn't reach GitHub", false),
         _ => ("Check for Updates…", true),
     }
+}
+
+/// Whether the main window is showing. A missing window or a failed query
+/// counts as hidden, so the menu offers "Show Klaar".
+fn main_window_visible<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app.get_webview_window("main")
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false)
 }
 
 /// Refresh the show/hide menu item to match the current window visibility.
