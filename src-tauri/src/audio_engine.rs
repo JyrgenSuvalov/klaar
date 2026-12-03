@@ -3,7 +3,8 @@
 /// Architecture:
 ///   - Two AUHAL AudioUnits: one input, one output (pattern from coreaudio-rs examples)
 ///   - Input AudioUnit's `set_input_callback`: reads mic samples → lock-free ring
-///   - Output AudioUnit's `set_render_callback`: drains ring → ProcessorChain → output
+///   - Output AudioUnit's `set_render_callback`: drains ring → [`OutputRenderer`]
+///     (recording tap → ProcessorChain → mute) → output
 ///   - Meter values written to AtomicU32 (f32 bits) on the audio thread
 ///   - ProcessorChain: NoiseGate → ParametricEQ → DeEsser → Compressor → Limiter
 ///
@@ -18,8 +19,11 @@ use std::sync::Arc;
 
 use crate::device_manager::{get_device_id_by_uid, get_device_sample_rate_by_uid};
 use crate::engine_state::AudioEngineState;
-use crate::dsp::DspParams;
+use crate::dsp::mute::{GainRamp, MuteStage};
+use crate::dsp::{DspParams, ProcessorChain};
 use crate::dsp::spectrum::{create_spectrum_pair, SpectrumReader};
+use crate::recording_manager::ClipBlock;
+use crate::rt::AudioRing;
 
 // ────────────────────────────────────────────────────────────────────────────
 // Constants
@@ -132,31 +136,29 @@ impl AudioEngine {
             .map_err(|e| format!("set output stream format: {e}"))?;
 
         // ── Lock-free ring buffer (SPSC) ───────────────────────────────────
-        // Sized for ~100 ms at 48 kHz to absorb any callback jitter
+        // Sized for ~170 ms at 48 kHz to absorb any callback jitter
         let ring = Arc::new(AudioRing::new(8192));
         let ring_in = ring.clone();
-        let ring_out = ring.clone();
 
-        // ── Monitoring ring buffer (output → headphone playback) ──────────
-        // Same capacity as the mic ring. Written by output callback during
-        // playback; read by the headphone monitoring AudioUnit.
-        let mon_ring = Arc::new(AudioRing::new(8192));
-        let mon_ring_out = mon_ring.clone();
-        self.state.set_monitoring_ring(mon_ring);
-
-        // Clone Arc<AudioEngineState> for both callbacks
         let state_in = self.state.clone();
-        let state_out = self.state.clone();
 
         // Build the DSP chain — owned exclusively by the output render callback.
         // The chain reads parameters from Arc<DspParams> (bypass + effect params).
         // No mutex needed: all communication is via atomics.
-        let mut chain = crate::dsp::ProcessorChain::new(self.dsp_params.clone(), sample_rate as f32);
+        let mut chain = ProcessorChain::new(self.dsp_params.clone(), sample_rate as f32);
 
         // Create spectrum analyzer pair — writer goes into ProcessorChain (post-gate, pre-EQ),
         // reader is returned to the caller for IPC access.
         let (spectrum_writer, spectrum_reader) = create_spectrum_pair(sample_rate as u32);
         chain.set_spectrum_writer(spectrum_writer);
+
+        let mut renderer = OutputRenderer::new(
+            self.state.clone(),
+            ring,
+            chain,
+            MuteStage::new(self.dsp_params.clone(), sample_rate as f32),
+            sample_rate as f32,
+        );
 
         // ── Register input callback ────────────────────────────────────────
         type InputArgs = render_callback::Args<data::NonInterleaved<f32>>;
@@ -181,88 +183,19 @@ impl AudioEngine {
         // ── Register output render callback ───────────────────────────────
         type OutputArgs = render_callback::Args<data::NonInterleaved<f32>>;
 
-        // Capture processing_enabled from state; chain is owned by this closure.
-        let sr = sample_rate as f32;
-
         output_au
             .set_render_callback(move |args: OutputArgs| {
                 let num_frames = args.num_frames;
                 let mut data = args.data;
+                let mut channels = data.channels_mut();
 
-                let processing = state_out.processing_enabled.load(Ordering::Relaxed);
-                let playback_active = state_out.playback_active.load(Ordering::Acquire);
-
-                for channel in data.channels_mut() {
-                    if playback_active {
-                        // Read from playback buffer instead of mic ring
-                        if let Some(pb) = state_out.get_playback_buffer() {
-                            pb.read(&mut channel[..num_frames]);
-                        } else {
-                            // Playback flag set but buffer not ready — output silence
-                            for s in &mut channel[..num_frames] {
-                                *s = 0.0;
-                            }
-                        }
-                    } else {
-                        // Normal mode: read from mic ring buffer
-                        let written = ring_out.pop(&mut channel[..num_frames], num_frames);
-                        // Zero any unfilled frames to prevent stale audio
-                        for s in &mut channel[written..num_frames] {
-                            *s = 0.0;
-                        }
-                    }
-
-                    if processing {
-                        // Route through DSP chain: Gate → EQ → De-esser → Compressor → Limiter
-                        chain.process(&mut channel[..num_frames], sr);
-
-                        // Write gain reduction meters
-                        state_out.gate_reduction.store(
-                            chain.noise_gate.last_gain_reduction_db.to_bits(),
-                            Ordering::Relaxed,
-                        );
-                        state_out.deesser_reduction.store(
-                            chain.deesser.last_gain_reduction_db.to_bits(),
-                            Ordering::Relaxed,
-                        );
-                        state_out.deesser_sidechain_db.store(
-                            chain.deesser.last_sidechain_db.to_bits(),
-                            Ordering::Relaxed,
-                        );
-                        state_out.comp_reduction.store(
-                            chain.compressor.last_gain_reduction_db.to_bits(),
-                            Ordering::Relaxed,
-                        );
-                        state_out.limiter_reduction.store(
-                            chain.limiter.last_gain_reduction_db.to_bits(),
-                            Ordering::Relaxed,
-                        );
-                    } else {
-                        // Passthrough: zero out meters. Sidechain meter sits
-                        // at the silence floor since the chain didn't run.
-                        state_out.gate_reduction.store(0.0f32.to_bits(), Ordering::Relaxed);
-                        state_out.deesser_reduction.store(0.0f32.to_bits(), Ordering::Relaxed);
-                        state_out.deesser_sidechain_db.store((-96.0f32).to_bits(), Ordering::Relaxed);
-                        state_out.comp_reduction.store(0.0f32.to_bits(), Ordering::Relaxed);
-                        state_out.limiter_reduction.store(0.0f32.to_bits(), Ordering::Relaxed);
-                    }
-                }
-
-                // Compute output peak from the first channel after DSP
-                if let Some(ch) = data.channels().next() {
-                    let peak = peak_linear(&ch[..num_frames]);
-                    state_out.set_output_peak(linear_to_db(peak));
-
-                    // Write post-chain samples to recording buffer if active
-                    // (zero allocs, zero locks — only atomic reads)
-                    if let Some(rec_buf) = state_out.get_recording_buffer() {
-                        rec_buf.push(&ch[..num_frames]);
-                    }
-
-                    // Write post-chain samples to monitoring ring buffer for
-                    // headphone playback (only during active playback)
-                    if playback_active {
-                        mon_ring_out.push(&ch[..num_frames]);
+                if let Some(first) = channels.next() {
+                    let first = &mut first[..num_frames];
+                    renderer.render(first);
+                    // The stream format is mono; mirror defensively if the
+                    // device ever hands us more channels.
+                    for channel in channels {
+                        channel[..num_frames].copy_from_slice(first);
                     }
                 }
 
@@ -316,9 +249,9 @@ impl AudioEngine {
             let _ = au.stop();
         }
 
-        // Clear playback state — must happen before monitoring ring is dropped
+        // Nothing renders a clip once the units are stopped; withdraw it so
+        // the recording manager notices playback has ended.
         self.state.clear_playback();
-        self.state.clear_monitoring_ring();
 
         // Reset meters to floor
         self.state.set_input_peak(METER_FLOOR_DB);
@@ -381,68 +314,142 @@ fn linear_to_db(linear: f32) -> f32 {
 }
 
 // ────────────────────────────────────────────────────────────────────────────
-// SPSC lock-free ring buffer
+// Output render path
 // ────────────────────────────────────────────────────────────────────────────
 
-/// Power-of-two single-producer / single-consumer ring buffer for f32 samples.
+/// Everything the output render callback owns, kept apart from the CoreAudio
+/// closure so the signal routing can be tested without devices.
 ///
-/// Thread safety guarantee: exactly one thread pushes, one thread pops.
-/// Uses Release/Acquire ordering on the shared indices: the writer stores with
-/// Release and the reader loads with Acquire, providing the minimal necessary
-/// happens-before guarantee for correct SPSC operation.
-pub(crate) struct AudioRing {
-    buf: Vec<std::cell::UnsafeCell<f32>>,
-    mask: usize,
-    read: std::sync::atomic::AtomicUsize,
-    write: std::sync::atomic::AtomicUsize,
+/// Per block:
+/// 1. Pull the live mic from the input ring (silence on underrun).
+/// 2. If recording, append that raw mic block to the take.
+/// 3. If a listen-back clip is pending, fade the virtual mic out; once it is
+///    silent, run the clip (not the mic) through the chain and send it to
+///    the headphone monitor whenever the monitor has room, keeping the
+///    virtual mic silent. Otherwise run the mic through the chain (when
+///    processing is on) and the mute stage, fading back in after a clip, and
+///    send it to the virtual mic.
+pub(crate) struct OutputRenderer {
+    state: Arc<AudioEngineState>,
+    mic: Arc<AudioRing>,
+    chain: ProcessorChain,
+    mute: MuteStage,
+    /// Fades the virtual mic out before a clip and back in after it, so the
+    /// call hears no click at either end.
+    listen_back_fade: GainRamp,
+    sample_rate: f32,
 }
 
-// SAFETY: send/sync are safe because we enforce SPSC discipline at call sites.
-unsafe impl Send for AudioRing {}
-unsafe impl Sync for AudioRing {}
-
-impl AudioRing {
-    pub(crate) fn new(capacity: usize) -> Self {
-        let cap = capacity.next_power_of_two();
-        let buf = (0..cap)
-            .map(|_| std::cell::UnsafeCell::new(0.0f32))
-            .collect();
+impl OutputRenderer {
+    pub(crate) fn new(
+        state: Arc<AudioEngineState>,
+        mic: Arc<AudioRing>,
+        chain: ProcessorChain,
+        mute: MuteStage,
+        sample_rate: f32,
+    ) -> Self {
         Self {
-            buf,
-            mask: cap - 1,
-            read: std::sync::atomic::AtomicUsize::new(0),
-            write: std::sync::atomic::AtomicUsize::new(0),
+            state,
+            mic,
+            chain,
+            mute,
+            listen_back_fade: GainRamp::new(sample_rate),
+            sample_rate,
         }
     }
 
-    /// Push samples from `data`. Returns number of samples actually written.
+    /// Fill `out` with the next block for the virtual mic. Real-time safe.
     #[inline]
-    pub(crate) fn push(&self, data: &[f32]) -> usize {
-        let write = self.write.load(Ordering::Relaxed);
-        let read = self.read.load(Ordering::Acquire);
-        let free = self.buf.len() - write.wrapping_sub(read);
-        let n = data.len().min(free);
-        for (i, &s) in data[..n].iter().enumerate() {
-            let idx = write.wrapping_add(i) & self.mask;
-            unsafe { *self.buf[idx].get() = s };
-        }
-        self.write.store(write.wrapping_add(n), Ordering::Release);
-        n
-    }
+    pub(crate) fn render(&mut self, out: &mut [f32]) {
+        let Self { state, mic, chain, mute, listen_back_fade: fade, sample_rate } = self;
+        let sr = *sample_rate;
+        let processing = state.processing_enabled.load(Ordering::Relaxed);
 
-    /// Pop up to `max` samples into `dst`. Returns number of samples read.
-    #[inline]
-    pub(crate) fn pop(&self, dst: &mut [f32], max: usize) -> usize {
-        let read = self.read.load(Ordering::Relaxed);
-        let write = self.write.load(Ordering::Acquire);
-        let available = write.wrapping_sub(read);
-        let n = max.min(available).min(dst.len());
-        for (i, slot) in dst[..n].iter_mut().enumerate() {
-            let idx = read.wrapping_add(i) & self.mask;
-            *slot = unsafe { *self.buf[idx].get() };
+        // The mic is drained even during playback so it doesn't build up a
+        // stale backlog to replay afterwards.
+        let got = mic.pop(out);
+        out[got..].fill(0.0);
+
+        // Record the raw mic: a take can then be auditioned against any
+        // settings, and is never processed twice on playback.
+        state.with_recording(|take| take.push(out));
+
+        // The clip may only start once the virtual mic has faded out: until
+        // then `out` still carries the live signal being faded.
+        let clip = state.with_playback(|playback| {
+            let block = playback.next_block(out, fade.is_silent());
+            if block == ClipBlock::Played {
+                run_chain(chain, state, out, processing, sr);
+                playback.monitor().push(out);
+            }
+            block
+        });
+
+        match clip {
+            Some(ClipBlock::Played) => {
+                // Meter what the user is listening to, then keep the clip
+                // off the call.
+                state.set_output_peak(linear_to_db(peak_linear(out)));
+                out.fill(0.0);
+            }
+            Some(ClipBlock::Waiting) if fade.is_silent() => {
+                // Headphones are behind; hold the clip and the call silent.
+                out.fill(0.0);
+            }
+            Some(ClipBlock::Waiting) => render_live(chain, mute, fade, state, out, processing, sr, 0.0),
+            Some(ClipBlock::Exhausted) | None => {
+                render_live(chain, mute, fade, state, out, processing, sr, 1.0)
+            }
         }
-        self.read.store(read.wrapping_add(n), Ordering::Release);
-        n
+    }
+}
+
+/// The live-mic path: chain (when processing is on), then mute, then the
+/// listen-back fade toward `fade_target`, then the output meter.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn render_live(
+    chain: &mut ProcessorChain,
+    mute: &mut MuteStage,
+    fade: &mut GainRamp,
+    state: &AudioEngineState,
+    out: &mut [f32],
+    processing: bool,
+    sr: f32,
+    fade_target: f32,
+) {
+    run_chain(chain, state, out, processing, sr);
+    // Mute holds whether or not processing is on.
+    mute.process(out, sr);
+    fade.process(out, sr, fade_target);
+    state.set_output_peak(linear_to_db(peak_linear(out)));
+}
+
+/// Run `buf` through the chain when processing is on and publish its
+/// gain-reduction meters; otherwise leave `buf` alone and rest the meters.
+#[inline]
+fn run_chain(
+    chain: &mut ProcessorChain,
+    state: &AudioEngineState,
+    buf: &mut [f32],
+    processing: bool,
+    sr: f32,
+) {
+    if processing {
+        chain.process(buf, sr);
+        state.gate_reduction.store(chain.noise_gate.last_gain_reduction_db.to_bits(), Ordering::Relaxed);
+        state.deesser_reduction.store(chain.deesser.last_gain_reduction_db.to_bits(), Ordering::Relaxed);
+        state.deesser_sidechain_db.store(chain.deesser.last_sidechain_db.to_bits(), Ordering::Relaxed);
+        state.comp_reduction.store(chain.compressor.last_gain_reduction_db.to_bits(), Ordering::Relaxed);
+        state.limiter_reduction.store(chain.limiter.last_gain_reduction_db.to_bits(), Ordering::Relaxed);
+    } else {
+        // Passthrough: zero out meters. Sidechain meter sits at the silence
+        // floor since the chain didn't run.
+        state.gate_reduction.store(0.0f32.to_bits(), Ordering::Relaxed);
+        state.deesser_reduction.store(0.0f32.to_bits(), Ordering::Relaxed);
+        state.deesser_sidechain_db.store(METER_FLOOR_DB.to_bits(), Ordering::Relaxed);
+        state.comp_reduction.store(0.0f32.to_bits(), Ordering::Relaxed);
+        state.limiter_reduction.store(0.0f32.to_bits(), Ordering::Relaxed);
     }
 }
 
@@ -453,77 +460,299 @@ impl AudioRing {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::recording_manager::Playback;
     use approx::assert_relative_eq;
 
-    // ── AudioRing ────────────────────────────────────────────────────────────
+    // ── OutputRenderer ───────────────────────────────────────────────────────
 
-    #[test]
-    fn ring_push_pop_roundtrip() {
-        let ring = AudioRing::new(16);
-        let input: Vec<f32> = (0..8).map(|i| i as f32 * 0.1).collect();
-        let written = ring.push(&input);
-        assert_eq!(written, 8);
+    const SR: f32 = 48_000.0;
+    const BLOCK: usize = 256;
 
-        let mut output = vec![0.0f32; 8];
-        let read = ring.pop(&mut output, 8);
-        assert_eq!(read, 8);
-        for (a, b) in input.iter().zip(output.iter()) {
-            assert_relative_eq!(a, b, epsilon = 1e-6);
+    struct Rig {
+        state: Arc<AudioEngineState>,
+        params: Arc<DspParams>,
+        mic: Arc<AudioRing>,
+        renderer: OutputRenderer,
+    }
+
+    impl Rig {
+        fn new(processing: bool) -> Self {
+            let state = Arc::new(AudioEngineState::new());
+            state.processing_enabled.store(processing, Ordering::Relaxed);
+            let params = Arc::new(DspParams::new());
+            let mic = Arc::new(AudioRing::new(8192));
+            let renderer = OutputRenderer::new(
+                state.clone(),
+                mic.clone(),
+                ProcessorChain::new(params.clone(), SR),
+                MuteStage::new(params.clone(), SR),
+                SR,
+            );
+            Self { state, params, mic, renderer }
+        }
+
+        /// Feed one mic block and render one output block of the same size.
+        fn render(&mut self, mic_block: &[f32]) -> Vec<f32> {
+            self.mic.push(mic_block);
+            let mut out = vec![f32::NAN; mic_block.len()];
+            self.renderer.render(&mut out);
+            out
+        }
+
+        /// A chain setting that audibly changes a hot signal.
+        fn make_chain_audible(&self) {
+            DspParams::set_f32(&self.params.limiter_ceiling, -12.0);
         }
     }
 
-    #[test]
-    fn ring_overflow_silently_truncates() {
-        // Capacity 8 (next power of two ≥ 4 is 4 → use 8 for a clear test)
-        let ring = AudioRing::new(8);
-        let input: Vec<f32> = vec![1.0f32; 12]; // 12 > 8, overflow
-        let written = ring.push(&input);
-        // Must not panic; written ≤ capacity
-        assert!(written <= 8);
-        // Ring is not corrupted — can still pop what was written
-        let mut output = vec![0.0f32; written];
-        let read = ring.pop(&mut output, written);
-        assert_eq!(read, written);
+    fn sine(len: usize, amp: f32) -> Vec<f32> {
+        (0..len)
+            .map(|i| (i as f32 * 1_000.0 / SR * std::f32::consts::TAU).sin() * amp)
+            .collect()
+    }
+
+    fn drain(ring: &AudioRing) -> Vec<f32> {
+        let mut v = vec![0.0; ring.len()];
+        let n = ring.pop(&mut v);
+        v.truncate(n);
+        v
     }
 
     #[test]
-    fn ring_underrun_returns_zero() {
-        let ring = AudioRing::new(16);
-        // Pop from empty ring
-        let mut output = vec![0.0f32; 8];
-        let read = ring.pop(&mut output, 8);
-        assert_eq!(read, 0, "popping empty ring must return 0");
-        // Output buffer must be untouched (all zeros)
-        for s in &output {
-            assert_relative_eq!(*s, 0.0f32, epsilon = 1e-9);
+    fn bypassed_unmuted_output_is_the_mic() {
+        let mut rig = Rig::new(false);
+        let input = sine(BLOCK, 0.5);
+        assert_eq!(rig.render(&input), input);
+    }
+
+    #[test]
+    fn mic_underrun_is_silence() {
+        let mut rig = Rig::new(false);
+        let mut out = vec![f32::NAN; BLOCK];
+        rig.renderer.render(&mut out);
+        assert!(out.iter().all(|&s| s == 0.0));
+    }
+
+    fn assert_mute_silences_output(processing: bool) {
+        let mut rig = Rig::new(processing);
+        rig.params.set_muted(true);
+        // 50 ms is far past the 2 ms mute-on ramp.
+        let mut out = Vec::new();
+        for _ in 0..10 {
+            out = rig.render(&vec![0.5; BLOCK]);
         }
+        assert!(out.iter().all(|&s| s == 0.0), "muted output not silent: {:?}", &out[..4]);
     }
 
     #[test]
-    fn ring_multiple_cycles() {
-        let ring = AudioRing::new(16);
+    fn mute_silences_output_with_processing_bypassed() {
+        assert_mute_silences_output(false);
+    }
 
-        // Cycle 1: push 6, pop 4
-        let data1: Vec<f32> = (0..6).map(|i| i as f32).collect();
-        ring.push(&data1);
-        let mut out1 = vec![0.0f32; 4];
-        let r1 = ring.pop(&mut out1, 4);
-        assert_eq!(r1, 4);
-        assert_relative_eq!(out1[0], 0.0);
-        assert_relative_eq!(out1[3], 3.0);
+    #[test]
+    fn mute_silences_output_with_processing_enabled() {
+        assert_mute_silences_output(true);
+    }
 
-        // Cycle 2: push 4 more, pop remaining 2 + 4 = 6
-        let data2: Vec<f32> = (10..14).map(|i| i as f32).collect();
-        ring.push(&data2);
-        let mut out2 = vec![0.0f32; 6];
-        let r2 = ring.pop(&mut out2, 6);
-        assert_eq!(r2, 6);
-        // First 2 are leftover from data1 (values 4.0, 5.0)
-        assert_relative_eq!(out2[0], 4.0);
-        assert_relative_eq!(out2[1], 5.0);
-        // Next 4 are data2 (10.0, 11.0, 12.0, 13.0)
-        assert_relative_eq!(out2[2], 10.0);
-        assert_relative_eq!(out2[5], 13.0);
+    #[test]
+    fn recording_captures_the_raw_mic_not_the_processed_signal() {
+        let mut rig = Rig::new(true);
+        rig.make_chain_audible();
+        let take = Arc::new(AudioRing::new(BLOCK * 4));
+        rig.state.set_recording(Some(take.clone()));
+
+        let input = sine(BLOCK * 2, 0.9);
+        let mut output = Vec::new();
+        for block in input.chunks(BLOCK) {
+            output.extend(rig.render(block));
+        }
+        rig.state.clear_recording();
+
+        assert_ne!(output, input, "chain should have changed the live signal");
+        assert_eq!(drain(&take), input);
+    }
+
+    /// Hand `clip` to the renderer and render silent-mic blocks until the
+    /// virtual mic has faded out and the clip has started. Returns the
+    /// playback and how many blocks of mic silence the chain saw first.
+    fn start_playback(rig: &mut Rig, clip: &[f32]) -> (Arc<Playback>, usize) {
+        let playback = Arc::new(Playback::new(clip, SR as u32));
+        rig.state.set_playback(playback.clone());
+        let mut fade_blocks = 0;
+        while playback.monitor().is_empty() {
+            assert!(fade_blocks < 100, "clip never started");
+            rig.render(&[0.0; BLOCK]);
+            fade_blocks += 1;
+        }
+        // The last of those blocks is the clip's first block.
+        (playback, fade_blocks - 1)
+    }
+
+    fn is_silent(block: &[f32]) -> bool {
+        block.iter().all(|&s| s == 0.0)
+    }
+
+    #[test]
+    fn playback_goes_to_the_monitor_and_the_virtual_mic_gets_silence() {
+        let mut rig = Rig::new(false);
+        let clip = sine(BLOCK * 2, 0.7);
+        let (playback, _) = start_playback(&mut rig, &clip);
+
+        let out = rig.render(&vec![0.3; BLOCK]);
+
+        assert!(is_silent(&out), "clip or mic leaked to the virtual mic");
+        assert_eq!(drain(playback.monitor()), clip);
+    }
+
+    #[test]
+    fn virtual_mic_fades_out_before_the_clip_starts() {
+        let mut rig = Rig::new(false);
+        let playback = Arc::new(Playback::new(&[0.7; BLOCK], SR as u32));
+        rig.state.set_playback(playback.clone());
+
+        let mut faded = Vec::new();
+        while !rig.renderer.listen_back_fade.is_silent() {
+            assert!(faded.len() < BLOCK * 20, "fade never completed");
+            faded.extend(rig.render(&[0.5; BLOCK]));
+            assert!(playback.monitor().is_empty(), "clip started before the fade-out ended");
+        }
+
+        assert!(faded[0] > 0.45, "fade starts from the live level, got {}", faded[0]);
+        assert_eq!(*faded.last().unwrap(), 0.0);
+        assert!(faded.windows(2).all(|w| w[1] <= w[0]), "fade-out must be monotonic");
+        // The 2 ms ramp: done within ~20 ms, not an abrupt cut.
+        assert!(faded.len() > 1 && faded.len() <= BLOCK * 4, "fade took {} samples", faded.len());
+
+        rig.render(&[0.5; BLOCK]);
+        assert_eq!(drain(playback.monitor()), vec![0.7; BLOCK]);
+    }
+
+    #[test]
+    fn live_mic_fades_back_in_when_the_clip_ends_without_a_backlog() {
+        let mut rig = Rig::new(false);
+        let (playback, _) = start_playback(&mut rig, &vec![0.7; BLOCK + BLOCK / 2]);
+
+        // Second half block of the clip.
+        let out = rig.render(&vec![0.1; BLOCK]);
+        assert!(is_silent(&out));
+        assert!(rig.mic.is_empty(), "mic must be drained during playback");
+
+        let mut resumed = Vec::new();
+        for _ in 0..30 {
+            resumed.extend(rig.render(&[0.4; BLOCK]));
+        }
+        assert!(resumed[0] < 0.01, "live mic must not snap back, got {}", resumed[0]);
+        assert!(resumed.windows(2).all(|w| w[1] >= w[0]), "fade-in must be monotonic");
+        assert_eq!(&resumed[resumed.len() - BLOCK..], &[0.4; BLOCK][..], "back to the bit-exact live mic");
+
+        drain(playback.monitor());
+        assert!(playback.is_finished());
+    }
+
+    #[test]
+    fn clip_follows_the_headphones_without_losing_samples() {
+        let mut rig = Rig::new(false);
+        // Longer than the monitor ring, and the headphones take nothing for a
+        // while (a slow-starting Bluetooth device, say).
+        let clip: Vec<f32> = (0..BLOCK * 48).map(|i| i as f32 / (BLOCK * 48) as f32).collect();
+        let (playback, _) = start_playback(&mut rig, &clip);
+
+        for _ in 0..100 {
+            let out = rig.render(&[0.3; BLOCK]);
+            assert!(is_silent(&out), "virtual mic must stay silent while the clip waits");
+        }
+        let mut heard = drain(playback.monitor());
+        assert!(heard.len() < clip.len(), "clip advanced past what the headphones could take");
+
+        // Now the headphones take every block as it comes.
+        while !playback.is_finished() {
+            rig.render(&[0.3; BLOCK]);
+            heard.extend(drain(playback.monitor()));
+        }
+        assert_eq!(heard, clip, "every sample delivered, in order");
+    }
+
+    /// The headphones pull 4 render blocks at a time, a render block out of
+    /// phase with the virtual device: without a cushion each pull would find
+    /// one block short and play a gap inside the clip.
+    #[test]
+    fn headphones_pulling_bigger_blocks_hear_no_gaps_inside_the_clip() {
+        const HP_BLOCK: usize = BLOCK * 4;
+        let mut rig = Rig::new(false);
+        let len = BLOCK * 40 + BLOCK / 3;
+        let clip: Vec<f32> = (0..len).map(|i| 0.1 + 0.5 * i as f32 / len as f32).collect();
+        let playback = Arc::new(Playback::new(&clip, SR as u32));
+        rig.state.set_playback(playback.clone());
+        while !rig.renderer.listen_back_fade.is_silent() {
+            rig.render(&[0.0; BLOCK]);
+        }
+
+        let mut primed = false;
+        let mut heard = Vec::new();
+        rig.render(&[0.0; BLOCK]);
+        for _ in 0..200 {
+            let mut pull = [f32::NAN; HP_BLOCK];
+            playback.fill_headphones(&mut pull, &mut primed);
+            heard.extend_from_slice(&pull);
+            for _ in 0..HP_BLOCK / BLOCK {
+                rig.render(&[0.0; BLOCK]);
+            }
+            if playback.is_finished() {
+                break;
+            }
+        }
+        assert!(playback.is_finished(), "clip never finished");
+
+        let start = heard.iter().position(|&s| s != 0.0).expect("clip never heard");
+        assert_eq!(&heard[start..start + len], &clip[..], "gap or glitch inside the clip");
+        assert!(heard[start + len..].iter().all(|&s| s == 0.0));
+    }
+
+    #[test]
+    fn playback_is_processed_exactly_once() {
+        let mut rig = Rig::new(true);
+        rig.make_chain_audible();
+        let clip = sine(BLOCK * 4, 0.9);
+        let (playback, fade_blocks) = start_playback(&mut rig, &clip);
+        for _ in 0..3 {
+            rig.render(&[0.0; BLOCK]);
+        }
+
+        // The same clip through one fresh chain, block by block, after the
+        // same run of mic silence the renderer's chain saw during the fade.
+        let mut reference = ProcessorChain::new(rig.params.clone(), SR);
+        for _ in 0..fade_blocks {
+            reference.process(&mut [0.0; BLOCK], SR);
+        }
+        let mut expected = clip.clone();
+        for block in expected.chunks_mut(BLOCK) {
+            reference.process(block, SR);
+        }
+        assert_ne!(expected, clip, "chain should have changed the clip");
+        assert_eq!(drain(playback.monitor()), expected);
+    }
+
+    #[test]
+    fn mute_does_not_silence_listen_back() {
+        let mut rig = Rig::new(false);
+        rig.params.set_muted(true);
+        let clip = vec![0.25; BLOCK];
+        let (playback, _) = start_playback(&mut rig, &clip);
+        assert_eq!(drain(playback.monitor()), clip);
+    }
+
+    #[test]
+    fn recording_during_playback_records_the_mic_not_the_clip() {
+        let mut rig = Rig::new(false);
+        rig.state.set_playback(Arc::new(Playback::new(&vec![0.7; BLOCK], SR as u32)));
+        let take = Arc::new(AudioRing::new(BLOCK));
+        rig.state.set_recording(Some(take.clone()));
+
+        let mic = sine(BLOCK, 0.2);
+        rig.render(&mic);
+        rig.state.clear_recording();
+
+        assert_eq!(drain(&take), mic);
     }
 
     // ── linear_to_db ─────────────────────────────────────────────────────────

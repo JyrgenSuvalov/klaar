@@ -12,6 +12,7 @@ mod logging;
 mod macos_permissions;
 pub mod profile_manager;
 mod recording_manager;
+mod rt;
 pub mod settings_manager;
 mod tray;
 mod update_check;
@@ -37,7 +38,7 @@ use update_check::{check_for_app_update, get_update_status};
 use commands::{
     delete_profile, delete_recording, frontend_ready, get_meters, get_processing_enabled,
     get_settings, get_spectrum, list_input_devices, list_output_devices, list_profiles,
-    load_profile, play_recording, restore_session, save_profile, set_auto_launch, set_bypass,
+    load_profile, play_recording, poll_playback, restore_session, save_profile, set_auto_launch, set_bypass,
     set_eq_band, set_input_device, set_param,
     set_processing_enabled, start_recording, stop_playback,
     stop_recording, update_profile, EngineHandle, StopReason,
@@ -516,6 +517,7 @@ pub fn run() {
             stop_recording,
             play_recording,
             stop_playback,
+            poll_playback,
             delete_recording,
             // Driver installation / detection
             is_driver_file_present,

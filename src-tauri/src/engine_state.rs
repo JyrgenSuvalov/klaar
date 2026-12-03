@@ -1,14 +1,16 @@
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
-use crate::audio_engine::AudioRing;
-use crate::recording_manager::{PlaybackBuffer, RecordingBuffer};
+use crate::recording_manager::Playback;
+use crate::rt::{AudioRing, HandoffSlot};
 
 /// Shared state between the audio thread and the Tauri command handlers.
 ///
-/// All fields use atomic types — no mutexes cross the thread boundary.
-/// AtomicU32 stores f32 values via bit-casting (f32::to_bits / f32::from_bits).
+/// The audio thread only ever does atomic loads/stores here: scalar fields
+/// are atomics (f32 values stored as bits in `AtomicU32`), and buffers are
+/// reached through [`HandoffSlot`]s, whose internal mutex is taken only by
+/// the command thread when it swaps a buffer in or out.
 pub struct AudioEngineState {
     // ── Control (written by UI, read by audio thread) ──────────────────────
     pub processing_enabled: AtomicBool,
@@ -48,31 +50,13 @@ pub struct AudioEngineState {
     /// Negotiated sample rate (set when engine starts, read by recording).
     pub sample_rate: AtomicU32,
 
-    // ── Recording (written by command thread, read by audio thread) ─────────
-    /// Whether the audio callback should write samples to the recording buffer.
-    pub recording_active: AtomicBool,
-    /// Pointer to the recording buffer. Set before `recording_active` is set to true.
-    /// The audio callback reads this via Relaxed load — it's valid whenever
-    /// `recording_active` is true (guaranteed by set_recording using Release/Acquire).
-    recording_buffer_ptr: AtomicPtr<RecordingBuffer>,
-    /// Holds the Arc to keep the buffer alive while recording_buffer_ptr is set.
-    /// Only accessed from the command thread (behind EngineHandle's Mutex).
-    recording_buffer_arc: std::sync::Mutex<Option<Arc<RecordingBuffer>>>,
-
-    // ── Playback (written by command thread, read by audio thread) ─────────
-    /// Whether the output callback should read from the playback buffer instead of mic ring.
-    pub playback_active: AtomicBool,
-    /// Pointer to the playback buffer. Set before `playback_active` is set to true.
-    playback_buffer_ptr: AtomicPtr<PlaybackBuffer>,
-    /// Holds the Arc to keep the buffer alive while playback_buffer_ptr is set.
-    /// Only accessed from the command thread (behind EngineHandle's Mutex).
-    playback_buffer_arc: std::sync::Mutex<Option<Arc<PlaybackBuffer>>>,
-
-    // ── Monitoring ring buffer (output callback → headphone callback) ──────
-    /// Lock-free ring buffer for routing post-DSP samples to the headphone
-    /// monitoring AudioUnit. Created at engine start, lives until engine stop.
-    /// The output callback pushes; the headphone callback pops.
-    monitoring_ring: std::sync::Mutex<Option<Arc<AudioRing>>>,
+    // ── Buffers handed to the output render callback ───────────────────────
+    /// Recording take. While set, the render callback appends the raw
+    /// (pre-chain) mic signal to it.
+    recording: HandoffSlot<AudioRing>,
+    /// Listen-back clip. While set, the render callback plays it through the
+    /// chain to the headphone monitor and sends silence to the virtual mic.
+    playback: HandoffSlot<Playback>,
 }
 
 impl AudioEngineState {
@@ -90,13 +74,8 @@ impl AudioEngineState {
             comp_reduction: AtomicU32::new(0.0f32.to_bits()),
             limiter_reduction: AtomicU32::new(0.0f32.to_bits()),
             sample_rate: AtomicU32::new(48000),
-            recording_active: AtomicBool::new(false),
-            recording_buffer_ptr: AtomicPtr::new(std::ptr::null_mut()),
-            recording_buffer_arc: std::sync::Mutex::new(None),
-            playback_active: AtomicBool::new(false),
-            playback_buffer_ptr: AtomicPtr::new(std::ptr::null_mut()),
-            playback_buffer_arc: std::sync::Mutex::new(None),
-            monitoring_ring: std::sync::Mutex::new(None),
+            recording: HandoffSlot::new(),
+            playback: HandoffSlot::new(),
         }
     }
 
@@ -136,113 +115,47 @@ impl AudioEngineState {
         self.reboot_pending.load(Ordering::Relaxed)
     }
 
-    // ── Recording helpers ──────────────────────────────────────────────────
+    // ── Recording / playback handoff ───────────────────────────────────────
+    //
+    // The setters and clearers are for command threads only; each returns
+    // once the render callback can no longer see the previous buffer.
 
-    /// Set the recording buffer and activate recording.
-    /// Called from the command thread. Uses Release ordering so the audio
-    /// thread sees the buffer pointer before the active flag.
-    pub fn set_recording(&self, buffer: Option<Arc<RecordingBuffer>>) {
-        // SAFETY: Mutex poisoning indicates a prior panic — no recovery path.
-        let mut guard = self.recording_buffer_arc.lock().unwrap();
-        if let Some(ref buf) = buffer {
-            // Store the raw pointer (from the Arc) into the atomic.
-            // Uses Release so the audio thread sees the pointer before the active flag.
-            let ptr = Arc::as_ptr(buf) as *mut RecordingBuffer;
-            self.recording_buffer_ptr.store(ptr, Ordering::Release);
-        }
-        *guard = buffer;
-        drop(guard);
-        // Activate recording — MUST come after pointer is stored
-        self.recording_active.store(true, Ordering::Release);
+    /// Start feeding the raw mic into `buffer`.
+    pub fn set_recording(&self, buffer: Option<Arc<AudioRing>>) {
+        self.recording.replace(buffer);
     }
 
-    /// Clear recording state. Called from the command thread.
+    /// Stop feeding the recording buffer. Once this returns, the caller's
+    /// `Arc` is the only user of the buffer, so it can be drained safely.
     pub fn clear_recording(&self) {
-        self.recording_active.store(false, Ordering::Release);
-        self.recording_buffer_ptr
-            .store(std::ptr::null_mut(), Ordering::Release);
-        // Drop the Arc
-        // SAFETY: Mutex poisoning indicates a prior panic — no recovery path.
-        *self.recording_buffer_arc.lock().unwrap() = None;
+        self.recording.replace(None);
     }
 
-    /// Get the recording buffer pointer for the audio callback.
-    /// Returns None if recording is not active.
-    ///
-    /// SAFETY: The returned reference is valid as long as recording_active is true,
-    /// which is guaranteed by the set/clear protocol (buffer is set before flag,
-    /// flag is cleared before buffer is dropped).
-    #[inline]
-    pub fn get_recording_buffer(&self) -> Option<&RecordingBuffer> {
-        if !self.recording_active.load(Ordering::Acquire) {
-            return None;
-        }
-        let ptr = self.recording_buffer_ptr.load(Ordering::Acquire);
-        if ptr.is_null() {
-            return None;
-        }
-        // SAFETY: ptr is valid while recording_active is true
-        Some(unsafe { &*ptr })
+    /// Start playing `playback` in place of the live mic.
+    pub fn set_playback(&self, playback: Arc<Playback>) {
+        self.playback.replace(Some(playback));
     }
 
-    // ── Playback helpers ──────────────────────────────────────────────────
-
-    /// Set the playback buffer and activate playback.
-    /// Called from the command thread. Uses Release ordering so the audio
-    /// thread sees the buffer pointer before the active flag.
-    pub fn set_playback(&self, buffer: Arc<PlaybackBuffer>) {
-        let mut guard = self.playback_buffer_arc.lock().unwrap();
-        let ptr = Arc::as_ptr(&buffer) as *mut PlaybackBuffer;
-        self.playback_buffer_ptr.store(ptr, Ordering::Release);
-        *guard = Some(buffer);
-        drop(guard);
-        // Activate playback — MUST come after pointer is stored
-        self.playback_active.store(true, Ordering::Release);
-    }
-
-    /// Clear playback state. Called from the command thread.
+    /// Return the render callback to the live mic.
     pub fn clear_playback(&self) {
-        // Deactivate first — audio thread will stop reading
-        self.playback_active.store(false, Ordering::Release);
-        self.playback_buffer_ptr
-            .store(std::ptr::null_mut(), Ordering::Release);
-        // Drop the Arc
-        *self.playback_buffer_arc.lock().unwrap() = None;
+        self.playback.replace(None);
     }
 
-    /// Get the playback buffer pointer for the audio callback.
-    /// Returns None if playback is not active.
-    ///
-    /// SAFETY: The returned reference is valid as long as playback_active is true,
-    /// which is guaranteed by the set/clear protocol.
+    /// Whether a playback clip is currently handed to the render callback.
+    pub fn is_playback_set(&self) -> bool {
+        self.playback.is_set()
+    }
+
+    /// Render callback: run `f` on the active recording buffer, if any.
     #[inline]
-    pub fn get_playback_buffer(&self) -> Option<&PlaybackBuffer> {
-        if !self.playback_active.load(Ordering::Acquire) {
-            return None;
-        }
-        let ptr = self.playback_buffer_ptr.load(Ordering::Acquire);
-        if ptr.is_null() {
-            return None;
-        }
-        // SAFETY: ptr is valid while playback_active is true
-        Some(unsafe { &*ptr })
+    pub fn with_recording<R>(&self, f: impl FnOnce(&AudioRing) -> R) -> Option<R> {
+        self.recording.with(f)
     }
 
-    // ── Monitoring ring buffer helpers ────────────────────────────────────
-
-    /// Set the monitoring ring buffer (called at engine start).
-    pub fn set_monitoring_ring(&self, ring: Arc<AudioRing>) {
-        *self.monitoring_ring.lock().unwrap() = Some(ring);
-    }
-
-    /// Get the monitoring ring buffer for use in playback callbacks.
-    pub fn get_monitoring_ring(&self) -> Option<Arc<AudioRing>> {
-        self.monitoring_ring.lock().unwrap().clone()
-    }
-
-    /// Clear the monitoring ring buffer (called at engine stop).
-    pub fn clear_monitoring_ring(&self) {
-        *self.monitoring_ring.lock().unwrap() = None;
+    /// Render callback: run `f` on the active playback, if any.
+    #[inline]
+    pub fn with_playback<R>(&self, f: impl FnOnce(&Playback) -> R) -> Option<R> {
+        self.playback.with(f)
     }
 }
 
