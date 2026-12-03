@@ -248,8 +248,9 @@ include `api.github.com`.
 
 `ENABLED` in `update_check.rs` switches the whole feature off (triggers,
 IPC, tray item, banner); `UPDATE_CHECK_ENABLED` in `src/lib/updateCheck.ts`
-mirrors it and must be flipped in the same commit. Keep it off while the
-repository is private: the unauthenticated API call gets a 404 there.
+mirrors it and must be flipped in the same commit. It is on because the
+repository is public; turn it off if the repository ever goes private, as
+the unauthenticated API call gets a 404 there.
 
 `capabilities/default.json` allows `opener:allow-open-url` (for the
 release-page link) and `clipboard-manager:allow-write-text` (for the
