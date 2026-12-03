@@ -1,4 +1,4 @@
-/// Application settings persistence — device IDs, active profile, processing state, auto-launch.
+/// Application settings persistence — input device, active profile, processing state, auto-launch.
 ///
 /// Settings are stored in `~/Library/Application Support/eu.jyrkki.Klaar/settings.json` and
 /// auto-saved on every change.
@@ -11,23 +11,20 @@ use std::sync::Mutex;
 // AppSettings data model
 // ────────────────────────────────────────────────────────────────────────────
 
+/// Unknown keys are ignored on load (serde's default), so a settings file
+/// carrying keys this build doesn't know still loads instead of falling
+/// back to defaults. Don't add `deny_unknown_fields`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
     #[serde(default)]
     pub input_device_id: Option<String>,
     #[serde(default)]
-    pub output_device_id: Option<String>,
-    #[serde(default)]
     pub active_profile_id: Option<String>,
     #[serde(default)]
     pub auto_launch: bool,
     #[serde(default = "default_true")]
     pub processing_enabled: bool,
-    #[serde(default = "default_sample_rate")]
-    pub sample_rate: u32,
-    #[serde(default = "default_buffer_size")]
-    pub buffer_size: u32,
     /// Migration counter for the LaunchAgent `ProgramArguments` we expect
     /// our installed plist to carry. Compared against
     /// `EXPECTED_LAUNCH_AGENT_ARGS_VERSION` (defined alongside the
@@ -42,19 +39,14 @@ pub struct AppSettings {
 }
 
 fn default_true() -> bool { true }
-fn default_sample_rate() -> u32 { 48000 }
-fn default_buffer_size() -> u32 { 256 }
 
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
             input_device_id: None,
-            output_device_id: None,
             active_profile_id: None,
             auto_launch: false,
             processing_enabled: true,
-            sample_rate: 48000,
-            buffer_size: 256,
             launch_agent_args_version: 0,
         }
     }
@@ -154,12 +146,9 @@ mod tests {
         let (mgr, _dir) = temp_settings();
         let s = mgr.get();
         assert!(s.input_device_id.is_none());
-        assert!(s.output_device_id.is_none());
         assert!(s.active_profile_id.is_none());
         assert!(!s.auto_launch);
         assert!(s.processing_enabled);
-        assert_eq!(s.sample_rate, 48000);
-        assert_eq!(s.buffer_size, 256);
     }
 
     #[test]
@@ -171,7 +160,6 @@ mod tests {
             let mgr = SettingsManager::new(dir.path());
             mgr.update(|s| {
                 s.input_device_id = Some("input-uid-123".to_string());
-                s.output_device_id = Some("output-uid-456".to_string());
                 s.active_profile_id = Some("profile-id-789".to_string());
                 s.auto_launch = true;
                 s.processing_enabled = false;
@@ -183,7 +171,6 @@ mod tests {
             let mgr = SettingsManager::new(dir.path());
             let s = mgr.get();
             assert_eq!(s.input_device_id.as_deref(), Some("input-uid-123"));
-            assert_eq!(s.output_device_id.as_deref(), Some("output-uid-456"));
             assert_eq!(s.active_profile_id.as_deref(), Some("profile-id-789"));
             assert!(s.auto_launch);
             assert!(!s.processing_enabled);
@@ -199,7 +186,6 @@ mod tests {
         let mgr = SettingsManager::new(dir.path());
         let s = mgr.get();
         assert!(s.processing_enabled); // default
-        assert_eq!(s.sample_rate, 48000);
     }
 
     #[test]
@@ -212,7 +198,41 @@ mod tests {
         let s = mgr.get();
         assert!(s.auto_launch);
         assert!(s.processing_enabled); // default
-        assert_eq!(s.sample_rate, 48000); // default
+    }
+
+    #[test]
+    fn settings_from_older_builds_keep_their_values() {
+        // A file with keys AppSettings doesn't have (as written by v0.3.x)
+        // must still load: a failed parse would reset everything to defaults.
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("settings.json"),
+            r#"{
+                "inputDeviceId": "input-uid-123",
+                "outputDeviceId": "output-uid-456",
+                "activeProfileId": "profile-id-789",
+                "autoLaunch": true,
+                "processingEnabled": false,
+                "sampleRate": 44100,
+                "bufferSize": 512,
+                "launchAgentArgsVersion": 1
+            }"#,
+        )
+        .unwrap();
+
+        let mgr = SettingsManager::new(dir.path());
+        let s = mgr.get();
+        assert_eq!(s.input_device_id.as_deref(), Some("input-uid-123"));
+        assert_eq!(s.active_profile_id.as_deref(), Some("profile-id-789"));
+        assert!(s.auto_launch);
+        assert!(!s.processing_enabled);
+        assert_eq!(s.launch_agent_args_version, 1);
+
+        // The next save drops the stale keys.
+        mgr.save().unwrap();
+        let saved = fs::read_to_string(dir.path().join("settings.json")).unwrap();
+        assert!(!saved.contains("outputDeviceId"));
+        assert!(!saved.contains("bufferSize"));
     }
 
     #[test]

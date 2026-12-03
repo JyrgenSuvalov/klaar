@@ -743,10 +743,8 @@ fn toggle_window<R: Runtime>(app: &AppHandle<R>) {
             return;
         }
     }
-    // Either the window is hidden, or it has been destroyed by a prior
-    // recovery cycle. Either way, route through `show_main_window` so the
-    // readiness watchdog protects this surfacing too — the wedge bug we're
-    // fixing reproduces from the very first show on a cold-booted system.
+    // Hidden (or, defensively, destroyed): `show_main_window` rebuilds it
+    // if needed and keeps the tray label in sync.
     crate::window_show::show_main_window(app);
 }
 

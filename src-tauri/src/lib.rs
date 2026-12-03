@@ -18,7 +18,6 @@ pub mod settings_manager;
 mod tray;
 mod update_check;
 mod util;
-mod window_readiness;
 mod window_show;
 
 use std::sync::{Arc, Mutex};
@@ -26,9 +25,9 @@ use tauri::Manager;
 
 use commands::driver::{
     get_bundled_driver_version, get_installed_driver_version, install_driver,
-    is_driver_file_present, is_driver_installed, uninstall_driver,
+    is_driver_file_present, is_driver_installed,
 };
-use commands::mute::{get_hotkey_warning, get_mute_state, set_mute, toggle_mute};
+use commands::mute::{get_hotkey_warning, get_mute_state, toggle_mute};
 use commands::system::{
     collect_coreaudio_diagnostics, get_app_version, get_boot_timestamp,
     get_microphone_authorization_status, get_min_driver_version, open_privacy_microphone_settings,
@@ -37,7 +36,7 @@ use commands::system::{
 };
 use update_check::{check_for_app_update, get_update_status};
 use commands::{
-    delete_profile, delete_recording, frontend_ready, get_meters, get_processing_enabled,
+    delete_profile, delete_recording, get_meters,
     get_settings, get_spectrum, list_input_devices, list_output_devices, list_profiles,
     load_profile, play_recording, poll_playback, restore_session, save_profile, set_auto_launch, set_bypass,
     set_eq_band, set_input_device, set_param,
@@ -51,7 +50,6 @@ use recording_manager::RecordingManager;
 use settings_manager::SettingsManager;
 use tray::init_tray;
 use util::launch_mode::should_show_on_cold_launch;
-use window_readiness::WindowReadiness;
 use window_show::{attach_window_handlers, show_main_window};
 
 /// Schema version for the LaunchAgent `ProgramArguments` we expect to
@@ -135,7 +133,6 @@ fn check_selected_sample_rate_drift(app_handle: &tauri::AppHandle) {
     }
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     if let Err(e) = logging::init_logging() {
         eprintln!("Failed to initialise logging: {}", e);
@@ -211,11 +208,6 @@ pub fn run() {
             app.manage(Mutex::new(profile_mgr));
             app.manage(Mutex::new(recording_mgr));
             app.manage(settings_mgr);
-            // Tracks first-paint readiness of the main webview, scoped
-            // to a generation counter that disambiguates concurrent
-            // show cycles. Read by `show_main_window`'s watchdog and
-            // written by the `frontend_ready` IPC handler.
-            app.manage(WindowReadiness::new());
 
             // ── LaunchAgent argument migration ──────────────────────────
             // If the user already had auto-launch enabled under a previous
@@ -468,16 +460,12 @@ pub fn run() {
             // once, show/hide as needed".
             //
             // Manual launch (Finder, `open -a`, Raycast, `tauri dev`):
-            // surface the auto-window via `show_main_window`, which
-            // arms the readiness watchdog.
+            // surface the auto-window via `show_main_window`.
             //
             // Login launch (`--launched-at-login`): leave the
             // auto-window hidden. The user reaches the UI by clicking
             // the tray icon. `show_main_window` then calls `show()` +
-            // `set_focus()` on the existing webview — JS loads on
-            // first visibility, and the frontend's focus-change
-            // handler in `main.tsx` fires `frontend_ready` for the
-            // current readiness generation.
+            // `set_focus()` on the existing webview.
             if should_show_on_cold_launch(std::env::args()) {
                 show_main_window(app.handle());
             } else {
@@ -497,7 +485,6 @@ pub fn run() {
             list_output_devices,
             set_input_device,
             set_processing_enabled,
-            get_processing_enabled,
             get_meters,
             get_spectrum,
             set_param,
@@ -526,7 +513,6 @@ pub fn run() {
             get_installed_driver_version,
             get_bundled_driver_version,
             install_driver,
-            uninstall_driver,
             // System / diagnostics / update cache
             restart_mac,
             collect_coreaudio_diagnostics,
@@ -545,11 +531,8 @@ pub fn run() {
             get_microphone_authorization_status,
             // Frontend error reporting (diagnostics)
             report_frontend_error,
-            // Webview readiness signal (first-paint ack from the React tree)
-            frontend_ready,
             // Global mute
             toggle_mute,
-            set_mute,
             get_mute_state,
             get_hotkey_warning,
         ])
