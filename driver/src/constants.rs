@@ -50,8 +50,11 @@ pub const ZERO_TIMESTAMP_PERIOD: u32 = 16_384;
 #[allow(dead_code)] // Used in Info.plist / bundle metadata
 pub const BUNDLE_ID: &str = "com.klaar.driver";
 
-/// App bundle identifier (for kAudioDevicePropertyConfigurationApplication)
-pub const APP_BUNDLE_ID: &str = "com.klaar.app";
+/// Bundle identifier of the Klaar app, reported as
+/// kAudioDevicePropertyConfigurationApplication so Audio MIDI Setup's
+/// "Configure" action opens Klaar. Must match `identifier` in
+/// `src-tauri/tauri.conf.json`.
+pub const APP_BUNDLE_ID: &str = "eu.jyrkki.Klaar";
 
 // --- Object IDs ---
 // CoreAudio requires a specific object tree with fixed IDs.

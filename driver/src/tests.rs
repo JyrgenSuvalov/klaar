@@ -532,6 +532,42 @@ fn device_owned_objects() {
     }
 }
 
+#[test]
+fn device_configuration_application_is_klaar_app() {
+    use core_foundation::base::TCFType;
+    use core_foundation::string::CFString;
+
+    let a = addr(kAudioDevicePropertyConfigurationApplication);
+    let mut out: CFStringRef = std::ptr::null();
+    let mut size: u32 = 0;
+    let status = unsafe {
+        device::get_property_data(
+            &a,
+            mem::size_of::<CFStringRef>() as u32,
+            &mut size,
+            &mut out as *mut _ as *mut c_void,
+        )
+    };
+    assert_eq!(status, kAudioHardwareNoError as OSStatus);
+    assert!(!out.is_null());
+    // SAFETY: the property hands out a +1 CFString (create rule).
+    let value = unsafe { CFString::wrap_under_create_rule(out as _) }.to_string();
+    assert_eq!(value, constants::APP_BUNDLE_ID);
+}
+
+#[test]
+fn app_bundle_id_matches_tauri_identifier() {
+    // Audio MIDI Setup opens whatever app this names, so it has to be the
+    // identifier the app is actually built with.
+    let conf = include_str!("../../src-tauri/tauri.conf.json");
+    let expected = format!("\"identifier\": \"{}\"", constants::APP_BUNDLE_ID);
+    assert!(
+        conf.contains(&expected),
+        "driver APP_BUNDLE_ID ({}) must match tauri.conf.json identifier",
+        constants::APP_BUNDLE_ID
+    );
+}
+
 // ===========================================================================
 // Stream (Object IDs 3 & 4) Tests
 // ===========================================================================
