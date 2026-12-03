@@ -10,7 +10,7 @@
 //!      without polling.
 //!
 //! The audio thread reads `DspParams::mute_target` directly and one-pole-
-//! smooths a private `mute_current` toward it (see `dsp::ProcessorChain`).
+//! smooths its own gain toward it (see `dsp::mute::MuteStage`).
 //! Nothing in this module touches the audio thread.
 //!
 //! Mute is **not** persisted across launches and **not** part of profile

@@ -1129,6 +1129,11 @@ pub fn play_recording(
     handle: State<'_, EngineHandle>,
     recording_mgr: State<'_, Mutex<RecordingManager>>,
 ) -> Result<(), String> {
+    // The render callback plays the clip; without it nothing would.
+    if !handle.engine.lock().map_err(|e| format!("Lock poisoned: {e}"))?.is_running() {
+        return Err("Engine is not running — cannot play recording".to_string());
+    }
+
     let mut mgr = recording_mgr
         .lock()
         .map_err(|e| format!("Lock poisoned: {e}"))?;
@@ -1145,7 +1150,29 @@ pub fn stop_playback(
         .lock()
         .map_err(|e| format!("Lock poisoned: {e}"))?;
 
-    mgr.stop_playback(&handle.state)
+    mgr.stop_playback(&handle.state);
+    Ok(())
+}
+
+/// Whether a recording is still playing. Polled by the frontend while it
+/// shows playback as active; releases the playback once the clip has played
+/// out or the engine has stopped.
+#[tauri::command]
+pub fn poll_playback(
+    handle: State<'_, EngineHandle>,
+    recording_mgr: State<'_, Mutex<RecordingManager>>,
+) -> Result<bool, String> {
+    let engine_running = handle
+        .engine
+        .lock()
+        .map_err(|e| format!("Lock poisoned: {e}"))?
+        .is_running();
+
+    let mut mgr = recording_mgr
+        .lock()
+        .map_err(|e| format!("Lock poisoned: {e}"))?;
+
+    Ok(mgr.poll_playback(&handle.state, engine_running))
 }
 
 #[tauri::command]

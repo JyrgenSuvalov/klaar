@@ -1,17 +1,24 @@
-/// Record & playback for listening back to processed audio.
+/// Record & playback for listening back to your own mic.
 ///
 /// Architecture:
-/// - **Recording** uses a pre-allocated `Vec<f32>` circular buffer. The audio
-///   callback writes samples via an atomic write index — zero allocs, zero locks.
-/// - **Stop** reads the buffer contents and writes a WAV file via `hound`.
-/// - **Playback** opens a separate CoreAudio output unit on the user's headphone
-///   device and plays the WAV samples through it.
+/// - **Recording**: the output render callback appends the raw (pre-chain)
+///   mic signal to an [`AudioRing`] sized for the take's maximum length;
+///   samples past the limit are dropped. Stop withdraws the ring from the
+///   callback, drains it and writes a WAV file via `hound`.
+/// - **Playback**: the WAV is loaded into a [`Playback`] and handed to the
+///   output render callback, which runs it through the DSP chain once (as
+///   the call would hear it) and pushes the result to a monitoring ring. A
+///   separate CoreAudio output unit on the user's headphone device plays
+///   that ring. The virtual mic carries silence meanwhile. The clip plays
+///   once; [`RecordingManager::poll_playback`] notices the end and releases
+///   the headphone unit.
 ///
-/// All IPC commands operate on the non-real-time thread. Only the atomic flags
-/// and write index cross the audio thread boundary.
+/// All IPC commands run on non-real-time threads. Buffers cross to the audio
+/// threads only via `AudioEngineState`'s handoff slots and the `Arc`
+/// captured by the headphone callback.
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use coreaudio::audio_unit::audio_format::LinearPcmFlags;
@@ -22,167 +29,85 @@ use coreaudio::sys::kAudioUnitProperty_StreamFormat;
 
 use uuid::Uuid;
 
+use crate::engine_state::AudioEngineState;
+use crate::rt::AudioRing;
+
+/// Monitoring hop (render callback → headphone callback): ~170 ms at 48 kHz,
+/// enough to absorb scheduling jitter between the two devices.
+const MONITOR_RING_CAPACITY: usize = 8192;
+
 // ────────────────────────────────────────────────────────────────────────────
-// Recording buffer — shared between audio thread and command thread
+// Playback — shared between the command thread and two audio callbacks
 // ────────────────────────────────────────────────────────────────────────────
 
-/// Pre-allocated circular buffer for recording post-chain audio.
+/// One listen-back of a recording.
 ///
-/// The audio thread writes via `push()` using an atomic write index.
-/// The command thread reads via `drain()` after stopping recording.
-pub struct RecordingBuffer {
-    /// Pre-allocated sample storage
-    data: Vec<f32>,
-    /// Current write position (wraps around at capacity)
-    write_pos: AtomicUsize,
-    /// Total samples written (may exceed capacity — used to determine actual length)
-    total_written: AtomicUsize,
-    /// Capacity in samples
-    capacity: usize,
+/// Producer/consumer roles: the command thread fills `clip` before
+/// publishing; the output render callback consumes `clip` and produces
+/// `monitor`; the headphone callback consumes `monitor`.
+pub struct Playback {
+    /// Raw recorded samples still to be played.
+    clip: AudioRing,
+    /// Chain-processed clip on its way to the headphones.
+    monitor: AudioRing,
+    /// Set by the render callback once `clip` has run dry.
+    clip_done: AtomicBool,
 }
 
-impl RecordingBuffer {
-    /// Create a new buffer for `max_seconds` at the given sample rate.
-    pub fn new(max_seconds: u32, sample_rate: u32) -> Self {
-        let capacity = (max_seconds as usize) * (sample_rate as usize);
+impl Playback {
+    pub fn new(samples: &[f32]) -> Self {
         Self {
-            data: vec![0.0; capacity],
-            write_pos: AtomicUsize::new(0),
-            total_written: AtomicUsize::new(0),
-            capacity,
+            clip: AudioRing::filled_with(samples),
+            monitor: AudioRing::new(MONITOR_RING_CAPACITY),
+            clip_done: AtomicBool::new(false),
         }
     }
 
-    /// Write samples from the audio callback. Zero allocations, zero locks.
-    ///
-    /// SAFETY: Only one thread (the audio callback) should call this.
-    /// Multiple concurrent writers would corrupt the buffer.
+    /// Render callback: fill `out` with the next stretch of the clip,
+    /// padding a short final block with silence. Returns `false`, leaving
+    /// `out` untouched, once the clip is exhausted. Real-time safe.
     #[inline]
-    pub fn push(&self, samples: &[f32]) {
-        let mut pos = self.write_pos.load(Ordering::Relaxed);
-        for &s in samples {
-            // SAFETY: we only write within bounds because we mod by capacity
-            unsafe {
-                *self.data.as_ptr().add(pos % self.capacity).cast_mut() = s;
-            }
-            pos += 1;
+    pub fn next_block(&self, out: &mut [f32]) -> bool {
+        let n = self.clip.pop(out);
+        if n == 0 {
+            self.clip_done.store(true, Ordering::Release);
+            return false;
         }
-        self.write_pos.store(pos % self.capacity, Ordering::Relaxed);
-        self.total_written.fetch_add(samples.len(), Ordering::Relaxed);
+        out[n..].fill(0.0);
+        true
     }
 
-    /// Drain the buffer contents in chronological order.
-    /// Called after recording stops (from the command thread).
-    pub fn drain(&self) -> Vec<f32> {
-        let total = self.total_written.load(Ordering::Relaxed);
-        if total == 0 {
-            return Vec::new();
-        }
+    /// The processed-clip ring: pushed by the render callback, popped by the
+    /// headphone callback.
+    #[inline]
+    pub fn monitor(&self) -> &AudioRing {
+        &self.monitor
+    }
 
-        let actual_len = total.min(self.capacity);
-        let write_pos = self.write_pos.load(Ordering::Relaxed);
-
-        let mut result = Vec::with_capacity(actual_len);
-
-        if total >= self.capacity {
-            // Buffer wrapped — read from write_pos to end, then 0 to write_pos
-            result.extend_from_slice(&self.data[write_pos..]);
-            result.extend_from_slice(&self.data[..write_pos]);
-        } else {
-            // Buffer didn't wrap — read from 0 to write_pos
-            result.extend_from_slice(&self.data[..write_pos]);
-        }
-
-        result
+    /// Whether the whole clip has been rendered and the headphones have
+    /// taken all of it.
+    pub fn is_finished(&self) -> bool {
+        self.clip_done.load(Ordering::Acquire) && self.monitor.is_empty()
     }
 }
 
-// SAFETY: The buffer data is only mutated by push() on the audio thread
-// via raw pointer writes. drain() reads after recording stops.
-unsafe impl Send for RecordingBuffer {}
-unsafe impl Sync for RecordingBuffer {}
-
-// ────────────────────────────────────────────────────────────────────────────
-// Playback buffer — shared between audio thread and command thread
-// ────────────────────────────────────────────────────────────────────────────
-
-/// Pre-loaded sample buffer for playback through the DSP chain.
-///
-/// The command thread loads WAV samples into this buffer. The audio callback
-/// reads from it via an atomic read position that wraps at the end (looping).
-/// All operations are lock-free — safe for the audio thread.
-pub struct PlaybackBuffer {
-    /// Pre-loaded WAV samples (immutable after creation)
-    data: Vec<f32>,
-    /// Current read position (wraps at `len`)
-    read_pos: AtomicUsize,
-    /// Number of samples in the buffer
-    len: usize,
+/// Copy out everything currently in `ring`.
+fn drain(ring: &AudioRing) -> Vec<f32> {
+    let mut samples = vec![0.0; ring.len()];
+    let n = ring.pop(&mut samples);
+    samples.truncate(n);
+    samples
 }
-
-impl PlaybackBuffer {
-    /// Create a new playback buffer from WAV samples.
-    pub fn new(samples: Vec<f32>) -> Self {
-        let len = samples.len();
-        Self {
-            data: samples,
-            read_pos: AtomicUsize::new(0),
-            len,
-        }
-    }
-
-    /// Read samples into a destination slice, advancing the position with wrapping (loop).
-    ///
-    /// Called by the audio callback — zero allocations, zero locks.
-    /// Returns the number of samples written (always == `dst.len()` if buffer is non-empty).
-    #[inline]
-    pub fn read(&self, dst: &mut [f32]) -> usize {
-        if self.len == 0 {
-            return 0;
-        }
-
-        let mut pos = self.read_pos.load(Ordering::Relaxed);
-        for slot in dst.iter_mut() {
-            *slot = self.data[pos];
-            pos += 1;
-            if pos >= self.len {
-                pos = 0;
-            }
-        }
-        self.read_pos.store(pos, Ordering::Relaxed);
-
-        dst.len()
-    }
-
-    /// Number of samples in the buffer.
-    #[inline]
-    #[allow(dead_code)]
-    pub fn len(&self) -> usize {
-        self.len
-    }
-
-    /// Whether the buffer is empty.
-    #[inline]
-    #[allow(dead_code)]
-    pub fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-
-    /// Reset the read position to the start.
-    #[allow(dead_code)]
-    pub fn reset_position(&self) {
-        self.read_pos.store(0, Ordering::Relaxed);
-    }
-}
-
-// SAFETY: The data Vec is immutable after creation. Only the atomic read_pos is mutated,
-// and it's accessed by a single audio thread reader.
-unsafe impl Send for PlaybackBuffer {}
-unsafe impl Sync for PlaybackBuffer {}
 
 // ────────────────────────────────────────────────────────────────────────────
 // RecordingManager — owns recording/playback state
 // ────────────────────────────────────────────────────────────────────────────
+
+/// A playback in progress: the headphone unit and the clip it plays.
+struct ActivePlayback {
+    unit: AudioUnit,
+    playback: Arc<Playback>,
+}
 
 /// Manages record and playback lifecycle.
 ///
@@ -191,17 +116,17 @@ unsafe impl Sync for PlaybackBuffer {}
 pub struct RecordingManager {
     /// Directory for WAV files
     recordings_dir: PathBuf,
-    /// Current recording buffer (Some when recording is active or buffer was pre-allocated)
-    buffer: Option<Arc<RecordingBuffer>>,
+    /// Current recording buffer (Some while recording)
+    buffer: Option<Arc<AudioRing>>,
     /// Whether recording is logically active (command-thread bookkeeping only;
-    /// the audio callback reads `AudioEngineState::recording_active` instead).
+    /// the audio callback sees the buffer through `AudioEngineState`).
     recording_active: bool,
     /// Sample rate for the current/last recording
     sample_rate: u32,
     /// ID of the last completed recording
     last_recording_id: Option<String>,
-    /// Headphone monitoring AudioUnit (Some when playback is active)
-    playback_unit: Option<AudioUnit>,
+    /// Some while a clip is playing to the headphones
+    playback: Option<ActivePlayback>,
 }
 
 impl RecordingManager {
@@ -217,27 +142,25 @@ impl RecordingManager {
             recording_active: false,
             sample_rate: 48000,
             last_recording_id: None,
-            playback_unit: None,
+            playback: None,
         })
     }
 
     /// Get the shared buffer for the audio callback (if allocated).
     #[allow(dead_code)]
-    pub fn recording_buffer(&self) -> Option<Arc<RecordingBuffer>> {
+    pub fn recording_buffer(&self) -> Option<Arc<AudioRing>> {
         self.buffer.clone()
     }
 
-    /// Start recording. Allocates the buffer and sets the atomic flag.
-    ///
-    /// Returns the shared buffer + flag for the audio callback to use.
     /// Start recording. Allocates the buffer and returns it for the audio callback.
     /// The caller (command handler) is responsible for passing the buffer to
-    /// `AudioEngineState::set_recording()`, which activates the audio-thread flag.
+    /// `AudioEngineState::set_recording()`, which starts the audio thread
+    /// writing to it.
     pub fn start_recording(
         &mut self,
         max_seconds: u32,
         sample_rate: u32,
-    ) -> Result<Arc<RecordingBuffer>, String> {
+    ) -> Result<Arc<AudioRing>, String> {
         if self.recording_active {
             return Err("Recording already active".to_string());
         }
@@ -245,7 +168,8 @@ impl RecordingManager {
         let max_seconds = max_seconds.clamp(1, 60);
         self.sample_rate = sample_rate;
 
-        let buffer = Arc::new(RecordingBuffer::new(max_seconds, sample_rate));
+        let capacity = max_seconds as usize * sample_rate as usize;
+        let buffer = Arc::new(AudioRing::new(capacity));
         self.buffer = Some(buffer.clone());
 
         self.recording_active = true;
@@ -256,18 +180,19 @@ impl RecordingManager {
 
     /// Stop recording and write the buffer to a WAV file.
     ///
+    /// The caller must have withdrawn the buffer from the audio callback
+    /// (`AudioEngineState::clear_recording`) first.
+    ///
     /// Returns the recording ID (UUID).
     pub fn stop_recording(&mut self) -> Result<String, String> {
         if !self.recording_active {
             return Err("No active recording".to_string());
         }
-
-        // Mark recording as inactive on the manager side.
-        // The audio-thread flag is cleared by AudioEngineState::clear_recording().
         self.recording_active = false;
 
-        let buffer = self.buffer.as_ref().ok_or("No recording buffer")?;
-        let samples = buffer.drain();
+        let buffer = self.buffer.take().ok_or("No recording buffer")?;
+        let samples = drain(&buffer);
+        drop(buffer); // Release the buffer memory before the slow WAV write
 
         if samples.is_empty() {
             return Err("No samples recorded".to_string());
@@ -304,25 +229,23 @@ impl RecordingManager {
         );
 
         self.last_recording_id = Some(id.clone());
-        self.buffer = None; // Release the buffer memory
 
         Ok(id)
     }
 
-    /// Play a previously recorded WAV file through the DSP chain.
+    /// Play a previously recorded WAV file to `output_device_uid` (the
+    /// user's headphones), through the DSP chain.
     ///
-    /// Loads the WAV samples into a `PlaybackBuffer`, validates sample rate,
-    /// sets the buffer on `AudioEngineState`, and starts the headphone
-    /// monitoring AudioUnit that reads processed output from the monitoring
-    /// ring buffer.
+    /// The clip is handed to the render callback only after the headphone
+    /// unit is running, so any error leaves nothing playing.
     pub fn play_recording(
         &mut self,
         recording_id: &str,
         output_device_uid: &str,
-        engine_state: &crate::engine_state::AudioEngineState,
+        engine_state: &AudioEngineState,
     ) -> Result<(), String> {
         // Stop any existing playback first
-        self.stop_playback(engine_state)?;
+        self.stop_playback(engine_state);
 
         let wav_path = self.recordings_dir.join(format!("{recording_id}.wav"));
         if !wav_path.exists() {
@@ -351,91 +274,50 @@ impl RecordingManager {
             ));
         }
 
-        // Get the monitoring ring buffer from engine state
-        let mon_ring = engine_state
-            .get_monitoring_ring()
-            .ok_or("No monitoring ring buffer — is the engine running?")?;
+        let playback = Arc::new(Playback::new(&samples));
+        let unit = open_headphone_unit(output_device_uid, engine_sr, playback.clone())?;
 
-        // Load samples into a PlaybackBuffer and set it on engine state
-        let playback_buf = Arc::new(PlaybackBuffer::new(samples));
-        engine_state.set_playback(playback_buf);
-
-        // Resolve output device
-        let output_id = crate::device_manager::get_device_id_by_uid(output_device_uid)?;
-
-        // Open a monitoring AudioUnit for the headphone device
-        let mut output_au = audio_unit_from_device_id(output_id, false)
-            .map_err(|e| format!("Failed to open playback device: {e}"))?;
-
-        let stream_format = StreamFormat {
-            sample_rate: engine_sr as f64,
-            sample_format: SampleFormat::F32,
-            flags: LinearPcmFlags::IS_FLOAT | LinearPcmFlags::IS_PACKED | LinearPcmFlags::IS_NON_INTERLEAVED,
-            channels: 1,
-        };
-
-        let asbd = stream_format.to_asbd();
-        output_au
-            .set_property(
-                kAudioUnitProperty_StreamFormat,
-                Scope::Input,
-                Element::Output,
-                Some(&asbd),
-            )
-            .map_err(|e| format!("Failed to set playback stream format: {e}"))?;
-
-        // Set up render callback — reads from monitoring ring buffer
-        // (post-DSP processed samples written by the output callback)
-        type OutputArgs = render_callback::Args<data::NonInterleaved<f32>>;
-
-        output_au
-            .set_render_callback(move |args: OutputArgs| {
-                let num_frames = args.num_frames;
-                let mut data = args.data;
-
-                for channel in data.channels_mut() {
-                    let read = mon_ring.pop(&mut channel[..num_frames], num_frames);
-                    // Zero any unfilled frames (ring underrun)
-                    for s in &mut channel[read..num_frames] {
-                        *s = 0.0;
-                    }
-                }
-
-                Ok(())
-            })
-            .map_err(|e| format!("Failed to set monitoring callback: {e}"))?;
-
-        output_au
-            .initialize()
-            .map_err(|e| format!("Failed to initialize monitoring AudioUnit: {e}"))?;
-
-        output_au
-            .start()
-            .map_err(|e| format!("Failed to start monitoring playback: {e}"))?;
+        engine_state.set_playback(playback.clone());
+        self.playback = Some(ActivePlayback { unit, playback });
 
         log::info!(
             "Playback started (through DSP chain): recording={recording_id}, device={output_device_uid}"
         );
-
-        self.playback_unit = Some(output_au);
-
         Ok(())
     }
 
     /// Stop active playback (idempotent).
-    pub fn stop_playback(
-        &mut self,
-        engine_state: &crate::engine_state::AudioEngineState,
-    ) -> Result<(), String> {
-        // Clear playback state first — audio thread stops reading from playback buffer
+    pub fn stop_playback(&mut self, engine_state: &AudioEngineState) {
+        // Return the virtual mic to the live signal first.
         engine_state.clear_playback();
 
-        if let Some(mut unit) = self.playback_unit.take() {
-            unit.stop()
-                .map_err(|e| format!("Failed to stop playback: {e}"))?;
+        if let Some(ActivePlayback { mut unit, .. }) = self.playback.take() {
+            // Dropping the unit stops and disposes it regardless; the
+            // explicit stop is only to log a failure.
+            if let Err(e) = unit.stop() {
+                log::warn!("Failed to stop playback unit cleanly: {e}");
+            }
             log::info!("Playback stopped");
         }
-        Ok(())
+    }
+
+    /// Report whether playback is still running, tearing it down if it has
+    /// ended: the clip played out, or the engine stopped (or never ran) so
+    /// nothing is rendering it.
+    pub fn poll_playback(
+        &mut self,
+        engine_state: &AudioEngineState,
+        engine_running: bool,
+    ) -> bool {
+        let Some(active) = &self.playback else {
+            return false;
+        };
+        let rendering = engine_running && engine_state.is_playback_set();
+        if rendering && !active.playback.is_finished() {
+            return true;
+        }
+        self.stop_playback(engine_state);
+        false
     }
 
     /// Delete a recording's WAV file from disk (idempotent).
@@ -488,8 +370,63 @@ impl RecordingManager {
     /// Whether playback is currently active.
     #[allow(dead_code)]
     pub fn is_playing(&self) -> bool {
-        self.playback_unit.is_some()
+        self.playback.is_some()
     }
+}
+
+/// Open and start an output unit on `device_uid` that plays
+/// `playback.monitor()`. It outputs silence until the render callback starts
+/// filling the monitor ring.
+fn open_headphone_unit(
+    device_uid: &str,
+    sample_rate: u32,
+    playback: Arc<Playback>,
+) -> Result<AudioUnit, String> {
+    let device_id = crate::device_manager::get_device_id_by_uid(device_uid)?;
+
+    let mut unit = audio_unit_from_device_id(device_id, false)
+        .map_err(|e| format!("Failed to open playback device: {e}"))?;
+
+    let stream_format = StreamFormat {
+        sample_rate: sample_rate as f64,
+        sample_format: SampleFormat::F32,
+        flags: LinearPcmFlags::IS_FLOAT | LinearPcmFlags::IS_PACKED | LinearPcmFlags::IS_NON_INTERLEAVED,
+        channels: 1,
+    };
+
+    let asbd = stream_format.to_asbd();
+    unit.set_property(
+        kAudioUnitProperty_StreamFormat,
+        Scope::Input,
+        Element::Output,
+        Some(&asbd),
+    )
+    .map_err(|e| format!("Failed to set playback stream format: {e}"))?;
+
+    type OutputArgs = render_callback::Args<data::NonInterleaved<f32>>;
+
+    unit.set_render_callback(move |args: OutputArgs| {
+        let num_frames = args.num_frames;
+        let mut data = args.data;
+
+        for channel in data.channels_mut() {
+            let out = &mut channel[..num_frames];
+            let read = playback.monitor().pop(out);
+            // Zero any unfilled frames (ring underrun)
+            out[read..].fill(0.0);
+        }
+
+        Ok(())
+    })
+    .map_err(|e| format!("Failed to set monitoring callback: {e}"))?;
+
+    unit.initialize()
+        .map_err(|e| format!("Failed to initialize monitoring AudioUnit: {e}"))?;
+
+    unit.start()
+        .map_err(|e| format!("Failed to start monitoring playback: {e}"))?;
+
+    Ok(unit)
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -500,167 +437,130 @@ impl RecordingManager {
 mod tests {
     use super::*;
 
-    /// Helper: create a buffer for `seconds` at 100 Hz (small for tests).
-    fn test_buffer(seconds: u32) -> RecordingBuffer {
-        RecordingBuffer::new(seconds, 100)
+    const SR: u32 = 100;
+
+    fn manager() -> (tempfile::TempDir, RecordingManager) {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = RecordingManager::new(dir.path()).unwrap();
+        (dir, mgr)
+    }
+
+    /// Record `samples` the way the commands do and return the new ID.
+    fn record(mgr: &mut RecordingManager, state: &AudioEngineState, samples: &[f32]) -> String {
+        let buffer = mgr.start_recording(1, SR).unwrap();
+        state.set_recording(Some(buffer));
+        state.with_recording(|ring| ring.push(samples)).unwrap();
+        state.clear_recording();
+        mgr.stop_recording().unwrap()
+    }
+
+    fn engine_state() -> AudioEngineState {
+        let state = AudioEngineState::new();
+        state.set_sample_rate(SR);
+        state
     }
 
     #[test]
-    fn push_drain_roundtrip_no_wrap() {
-        let buf = test_buffer(1); // capacity = 100
-        let samples: Vec<f32> = (0..50).map(|i| i as f32).collect();
-        buf.push(&samples);
+    fn recording_round_trips_through_wav() {
+        let (_dir, mut mgr) = manager();
+        let state = engine_state();
+        let samples: Vec<f32> = (0..60).map(|i| i as f32 / 100.0).collect();
+        let id = record(&mut mgr, &state, &samples);
 
-        let out = buf.drain();
-        assert_eq!(out.len(), 50);
-        assert_eq!(out, samples);
+        let wav = mgr.recordings_dir.join(format!("{id}.wav"));
+        let mut reader = hound::WavReader::open(wav).unwrap();
+        assert_eq!(reader.spec().sample_rate, SR);
+        let read: Vec<f32> = reader.samples::<f32>().map(Result::unwrap).collect();
+        assert_eq!(read, samples);
     }
 
     #[test]
-    fn push_drain_with_wraparound() {
-        let buf = test_buffer(1); // capacity = 100
-        // Write 150 samples — buffer wraps, keeping the last 100
+    fn recording_keeps_at_most_max_seconds() {
+        let (_dir, mut mgr) = manager();
+        let state = engine_state();
+        // 1 s at 100 Hz = 100 samples; offer 150.
         let samples: Vec<f32> = (0..150).map(|i| i as f32).collect();
-        buf.push(&samples);
+        let id = record(&mut mgr, &state, &samples);
 
-        let out = buf.drain();
-        assert_eq!(out.len(), 100);
-        // Should contain samples 50..150 in chronological order
-        let expected: Vec<f32> = (50..150).map(|i| i as f32).collect();
-        assert_eq!(out, expected);
+        let wav = mgr.recordings_dir.join(format!("{id}.wav"));
+        let read: Vec<f32> = hound::WavReader::open(wav)
+            .unwrap()
+            .samples::<f32>()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(read, samples[..100]);
     }
 
     #[test]
-    fn push_exact_capacity() {
-        let buf = test_buffer(1); // capacity = 100
-        let samples: Vec<f32> = (0..100).map(|i| i as f32).collect();
-        buf.push(&samples);
+    fn stop_without_samples_is_an_error() {
+        let (_dir, mut mgr) = manager();
+        let state = engine_state();
+        let buffer = mgr.start_recording(1, SR).unwrap();
+        state.set_recording(Some(buffer));
+        state.clear_recording();
+        assert!(mgr.stop_recording().is_err());
+        assert!(!mgr.is_recording());
+    }
 
-        let out = buf.drain();
-        assert_eq!(out.len(), 100);
-        assert_eq!(out, samples);
+    /// A failure while opening the headphone device must not leave the clip
+    /// handed to the render callback (which would silence the virtual mic
+    /// with nothing to show for it).
+    #[test]
+    fn failed_play_leaves_nothing_playing() {
+        let (_dir, mut mgr) = manager();
+        let state = engine_state();
+        let id = record(&mut mgr, &state, &[0.5; 50]);
+
+        let result = mgr.play_recording(&id, "no-such-device-uid", &state);
+
+        assert!(result.is_err());
+        assert!(!state.is_playback_set());
+        assert!(!mgr.is_playing());
+        assert!(!mgr.poll_playback(&state, true));
     }
 
     #[test]
-    fn drain_when_empty_returns_empty() {
-        let buf = test_buffer(1);
-        let out = buf.drain();
-        assert!(out.is_empty());
+    fn play_rejects_a_sample_rate_mismatch_before_touching_state() {
+        let (_dir, mut mgr) = manager();
+        let state = engine_state();
+        let id = record(&mut mgr, &state, &[0.5; 50]);
+        state.set_sample_rate(48_000);
+
+        let err = mgr.play_recording(&id, "no-such-device-uid", &state).unwrap_err();
+        assert!(err.contains("Sample rate mismatch"), "{err}");
+        assert!(!state.is_playback_set());
+    }
+
+    // ── Playback ────────────────────────────────────────────────────────────
+
+    #[test]
+    fn playback_plays_the_clip_once_then_reports_done() {
+        let pb = Playback::new(&[1.0, 2.0, 3.0, 4.0, 5.0]);
+        let mut block = [9.0f32; 3];
+
+        assert!(pb.next_block(&mut block));
+        assert_eq!(block, [1.0, 2.0, 3.0]);
+        assert!(pb.next_block(&mut block));
+        assert_eq!(block, [4.0, 5.0, 0.0], "short final block is padded with silence");
+        assert!(!pb.is_finished(), "end not yet observed");
+
+        block = [9.0; 3];
+        assert!(!pb.next_block(&mut block), "no looping");
+        assert_eq!(block, [9.0; 3], "exhausted clip leaves the buffer alone");
+        assert!(pb.is_finished());
     }
 
     #[test]
-    fn push_single_sample_at_a_time() {
-        let buf = test_buffer(1); // capacity = 100
-        for i in 0..30 {
-            buf.push(&[i as f32]);
-        }
+    fn playback_is_not_finished_until_the_monitor_drains() {
+        let pb = Playback::new(&[1.0]);
+        let mut block = [0.0f32; 4];
+        assert!(pb.next_block(&mut block));
+        pb.monitor().push(&block);
+        assert!(!pb.next_block(&mut block));
+        assert!(!pb.is_finished(), "headphones still have samples to play");
 
-        let out = buf.drain();
-        assert_eq!(out.len(), 30);
-        let expected: Vec<f32> = (0..30).map(|i| i as f32).collect();
-        assert_eq!(out, expected);
-    }
-
-    #[test]
-    fn multiple_pushes_then_drain() {
-        let buf = test_buffer(1); // capacity = 100
-        buf.push(&[1.0, 2.0, 3.0]);
-        buf.push(&[4.0, 5.0]);
-        buf.push(&[6.0]);
-
-        let out = buf.drain();
-        assert_eq!(out, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
-    }
-
-    #[test]
-    fn wraparound_with_multiple_pushes() {
-        let buf = test_buffer(1); // capacity = 100
-        // Fill to 90
-        let first: Vec<f32> = (0..90).map(|i| i as f32).collect();
-        buf.push(&first);
-        // Push 20 more — wraps around, overwriting first 10
-        let second: Vec<f32> = (90..110).map(|i| i as f32).collect();
-        buf.push(&second);
-
-        let out = buf.drain();
-        assert_eq!(out.len(), 100);
-        // Should contain samples 10..110
-        let expected: Vec<f32> = (10..110).map(|i| i as f32).collect();
-        assert_eq!(out, expected);
-    }
-
-    #[test]
-    fn total_written_tracks_correctly() {
-        let buf = test_buffer(1);
-        buf.push(&[1.0; 25]);
-        buf.push(&[2.0; 25]);
-        assert_eq!(buf.total_written.load(Ordering::Relaxed), 50);
-
-        buf.push(&[3.0; 100]);
-        assert_eq!(buf.total_written.load(Ordering::Relaxed), 150);
-    }
-
-    // ── PlaybackBuffer ──────────────────────────────────────────────────────
-
-    #[test]
-    fn playback_read_basic() {
-        let samples: Vec<f32> = (0..10).map(|i| i as f32).collect();
-        let pb = PlaybackBuffer::new(samples.clone());
-        let mut dst = vec![0.0f32; 5];
-        let n = pb.read(&mut dst);
-        assert_eq!(n, 5);
-        assert_eq!(dst, vec![0.0, 1.0, 2.0, 3.0, 4.0]);
-    }
-
-    #[test]
-    fn playback_read_wraps_around() {
-        let samples: Vec<f32> = (0..4).map(|i| i as f32).collect();
-        let pb = PlaybackBuffer::new(samples);
-        let mut dst = vec![0.0f32; 6];
-        let n = pb.read(&mut dst);
-        assert_eq!(n, 6);
-        // Should wrap: 0, 1, 2, 3, 0, 1
-        assert_eq!(dst, vec![0.0, 1.0, 2.0, 3.0, 0.0, 1.0]);
-    }
-
-    #[test]
-    fn playback_read_sequential_calls_continue() {
-        let samples: Vec<f32> = (0..6).map(|i| i as f32).collect();
-        let pb = PlaybackBuffer::new(samples);
-
-        let mut dst1 = vec![0.0f32; 3];
-        pb.read(&mut dst1);
-        assert_eq!(dst1, vec![0.0, 1.0, 2.0]);
-
-        let mut dst2 = vec![0.0f32; 3];
-        pb.read(&mut dst2);
-        assert_eq!(dst2, vec![3.0, 4.0, 5.0]);
-
-        // Next call should wrap
-        let mut dst3 = vec![0.0f32; 2];
-        pb.read(&mut dst3);
-        assert_eq!(dst3, vec![0.0, 1.0]);
-    }
-
-    #[test]
-    fn playback_empty_buffer_returns_zero() {
-        let pb = PlaybackBuffer::new(vec![]);
-        let mut dst = vec![0.0f32; 5];
-        let n = pb.read(&mut dst);
-        assert_eq!(n, 0);
-    }
-
-    #[test]
-    fn playback_reset_position() {
-        let samples: Vec<f32> = (0..4).map(|i| i as f32).collect();
-        let pb = PlaybackBuffer::new(samples);
-
-        let mut dst = vec![0.0f32; 3];
-        pb.read(&mut dst);
-        assert_eq!(dst, vec![0.0, 1.0, 2.0]);
-
-        pb.reset_position();
-        pb.read(&mut dst);
-        assert_eq!(dst, vec![0.0, 1.0, 2.0]);
+        let mut out = [0.0f32; 4];
+        pb.monitor().pop(&mut out);
+        assert!(pb.is_finished());
     }
 }
