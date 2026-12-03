@@ -29,11 +29,10 @@
 //!
 //! [`ENABLED`] is a single compile-time boolean that gates *all* behaviour:
 //! trigger registration, IPC commands, tray rendering, banner subscription.
-//! It MUST remain `false` while the source repo `JyrgenSuvalov/klaar` is
-//! private — unauthenticated calls to a private repo's `/releases/latest`
-//! return 404, which would permanently lodge the state machine in
-//! `Error { kind: Parse }`. Re-enabling is a single-commit flip of this
-//! constant and its frontend mirror, `UPDATE_CHECK_ENABLED` in
+//! Turn it off if the release endpoint stops being reachable without
+//! authentication (e.g. the repo goes private): `/releases/latest` would then
+//! return 404 and every check would end in `Error { kind: Parse }`. Flip it
+//! together with its frontend mirror, `UPDATE_CHECK_ENABLED` in
 //! `src/lib/updateCheck.ts`.
 //!
 //! ## State machine
@@ -65,10 +64,8 @@ use tokio::sync::{mpsc, Mutex, MutexGuard, RwLock};
 // Kill-switch
 // ────────────────────────────────────────────────────────────────────────────
 
-/// Compile-time kill-switch for the entire update-check pipeline.
-///
-/// MUST be `false` while `JyrgenSuvalov/klaar` is a private repository.
-/// See the module docs.
+/// Compile-time kill-switch for the entire update-check pipeline. See the
+/// module docs for when to turn it off.
 pub const ENABLED: bool = true;
 
 /// Endpoint queried for the latest stable release.
@@ -156,9 +153,6 @@ pub enum ErrorKind {
     /// Response body did not deserialise, OR the tag did not parse as
     /// `vMAJOR.MINOR.PATCH`.
     Parse,
-    /// `ENABLED == false` short-circuit (returned by the IPC; never written
-    /// into the state machine itself).
-    Disabled,
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -1918,6 +1912,5 @@ mod tests {
             "rate_limited"
         );
         assert_eq!(serde_json::to_value(ErrorKind::Parse).unwrap(), "parse");
-        assert_eq!(serde_json::to_value(ErrorKind::Disabled).unwrap(), "disabled");
     }
 }

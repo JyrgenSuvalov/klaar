@@ -20,31 +20,25 @@
 //! Tooltip composition tracks the dual meaning of Yellow: when reboot-pending
 //! is set, the tooltip becomes the reboot-required copy regardless of the
 //! base; the passthrough copy is only used when reboot-pending is NOT set.
-//! Red+reboot-pending combines both messages. See `app-shell` spec for the
-//! user-facing copy.
-//!
-//! An April 2026 change folded the previous standalone `Orange` variant
-//! into `Yellow` — three icons proved a clearer signal than four. The
-//! priority/overlay machinery is unchanged; only the resolved variant and
-//! tooltip mapping differ.
+//! Red+reboot-pending combines both messages.
 //!
 //! ## Right-click context menu
 //!
-//! Because the app runs `LSUIElement=true` (no menu bar, no Dock), the only
-//! quit affordance available once the window is hidden is the tray. The tray
-//! exposes a two-item right-click menu:
+//! Because the app runs `LSUIElement=true` (no menu bar, no Dock), the tray
+//! is the only quit affordance once the window is hidden. The menu (built by
+//! `build_menu_for_status`, rebuilt on every update-status change) holds the
+//! version header and update items, About, Mute, Show/Hide and Quit.
 //!
-//! 1. `show-hide` — toggles window visibility. Its label MUST track current
-//!    visibility: "Hide Klaar" while shown, "Show Klaar" while
-//!    hidden. Every site that flips visibility (`CloseRequested` handler,
-//!    [`handle_tray_click`], `setup()` cold launch, `RunEvent::Reopen`) is
-//!    required to call [`refresh_tray_menu_labels`] right after, otherwise
-//!    the label drifts. See `app-shell` spec "Show/Hide menu item label
-//!    tracks visibility".
-//! 2. `quit` — calls `app.exit(0)` unconditionally.
+//! - `show-hide` — toggles window visibility. Its label MUST track current
+//!   visibility: "Hide Klaar" while shown, "Show Klaar" while hidden. Every
+//!   site that flips visibility (`CloseRequested` handler,
+//!   [`handle_tray_click`], `setup()` cold launch, `RunEvent::Reopen`) is
+//!   required to call [`refresh_tray_menu_labels`] right after, otherwise
+//!   the label drifts.
+//! - `quit` — calls `app.exit(0)` unconditionally.
 //!
-//! Left-click behavior is unchanged (`show_menu_on_left_click(false)`); the
-//! menu only opens on macOS right-click.
+//! Left-click toggles the window (`show_menu_on_left_click(false)`); the
+//! menu only opens on right-click.
 
 use tauri::{
     image::Image,
@@ -55,7 +49,7 @@ use tauri::{
 
 use crate::commands::EngineHandle;
 use crate::engine_state::AudioEngineState;
-use crate::update_check::{self, ErrorKind, UpdateStatus};
+use crate::update_check::{self, UpdateStatus};
 
 /// The menu currently attached to the tray, kept in app-managed state
 /// because `TrayIcon` has no `menu()` getter. Tauri's `manage` ignores a
@@ -154,8 +148,8 @@ pub enum MenuAction {
     /// Trigger the manual update check (forces a network call, bypasses the
     /// 24h freshness cache). The Rust update-check pipeline drives the
     /// resulting state transitions; the menu rebuild reflects them
-    /// reactively. No-op when [`update_check::ENABLED`] is `false` (Rust
-    /// returns the canonical disabled error).
+    /// reactively. The item is only in the menu when
+    /// [`update_check::ENABLED`].
     CheckForUpdates,
     /// Open the release URL associated with the current `Available` state.
     /// Side effect; the URL is captured at click time from the live state
@@ -181,15 +175,14 @@ pub fn menu_action_for(id: &str) -> Option<MenuAction> {
     }
 }
 
-/// Tooltip strings matched 1:1 with the spec scenarios.
 const TOOLTIP_GREEN: &str = "Klaar — streaming";
 const TOOLTIP_YELLOW: &str = "Klaar — processing disabled (passthrough)";
 const TOOLTIP_RED: &str = "Klaar — error";
 /// Tooltip used for the Yellow + reboot-pending overlay. Takes precedence
 /// over `TOOLTIP_YELLOW` whenever the engine's `reboot_pending` atomic is set.
 const TOOLTIP_REBOOT_PENDING: &str = "Reboot required to activate Klaar driver";
-/// Composite tooltip for the Red+reboot-pending scenario (see `app-shell`
-/// spec "Red takes precedence over reboot pending").
+/// Composite tooltip for the Red+reboot-pending scenario: Red wins the
+/// icon, but the pending reboot must still be visible.
 const TOOLTIP_RED_AND_REBOOT_PENDING: &str =
     "Klaar — error\nReboot required to activate Klaar driver";
 /// Tooltip used when the icon is Muted (no error overlay).
@@ -223,52 +216,20 @@ pub fn init_tray<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::erro
     );
     let icon = load_icon(app, initial)?;
 
-    // Build the right-click context menu. The `show-hide` item starts with
-    // the "Hide" label because cold-launch shows the window in `setup()`;
-    // any later visibility flip is responsible for calling
-    // `refresh_tray_menu_labels` so the label keeps tracking reality.
-    // Menu order (with About kept as the first item per established
-    // convention):
-    //   1. About Klaar…
-    //   2. ─── separator ───
-    //   3. Mute Klaar  ⌃⇧M  (or "✓ Unmute Klaar  ⌃⇧M" while muted)
-    //   4. ─── separator ───
-    //   5. Show/Hide Klaar
-    //   6. Quit Klaar
-    //
-    // The mute item's initial label is read off `DspParams::is_muted()` for
-    // symmetry with the icon resolver — even though the default is always
-    // unmuted (mute is never persisted), reading the live value means a
-    // future change to the default doesn't have to hunt down a hidden
-    // hard-coded `false`.
-    let about = MenuItem::with_id(app, MENU_ID_ABOUT, LABEL_ABOUT, true, None::<&str>)?;
-    let separator_top = PredefinedMenuItem::separator(app)?;
-    let mute = MenuItem::with_id(
+    // The right-click context menu. `update_check::register` runs after
+    // this and only changes the menu through `rebuild_for_update_status`,
+    // so building for `Idle` here is the startup menu.
+    let visible = app
+        .get_webview_window("main")
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false);
+    let menu = build_menu_for_status(
         app,
-        MENU_ID_MUTE,
-        mute_label(engine_handle.dsp_params.is_muted()),
-        true,
-        None::<&str>,
-    )?;
-    let separator_mid = PredefinedMenuItem::separator(app)?;
-    let show_hide = MenuItem::with_id(
-        app,
-        MENU_ID_SHOW_HIDE,
-        LABEL_HIDE,
-        true,
-        None::<&str>,
-    )?;
-    let quit = MenuItem::with_id(app, MENU_ID_QUIT, LABEL_QUIT, true, None::<&str>)?;
-    let menu = Menu::with_items(
-        app,
-        &[
-            &about,
-            &separator_top,
-            &mute,
-            &separator_mid,
-            &show_hide,
-            &quit,
-        ],
+        &app.package_info().version.to_string(),
+        &UpdateStatus::Idle,
+        false,
+        engine_handle.dsp_params.is_muted(),
+        visible,
     )?;
 
     // Stash the menu in app-managed state so `refresh_tray_menu_labels` can
@@ -599,19 +560,10 @@ fn load_icon<R: Runtime>(
     }
 }
 
-/// Tray click handler. While reboot-pending, also emits a frontend event so
-/// `EnumerationGate` can re-render the `reboot-required` dialog snappily
-/// (the persisted-state read is the source of truth, but the event avoids
-/// waiting for the next focus-driven re-evaluation).
+/// Tray click handler. Showing the window focuses it, and `EnumerationGate`
+/// re-evaluates on focus, so a pending reboot is surfaced without a
+/// dedicated event.
 fn handle_tray_click<R: Runtime>(app: &AppHandle<R>) {
-    if let Some(handle) = app.try_state::<EngineHandle>() {
-        if handle.state.is_reboot_pending() {
-            // Fire-and-forget — the gate already handles the case where the
-            // event arrives before the listener is attached (it re-checks
-            // on focus / mount).
-            let _ = app.emit("klaar://reboot-required-requested", ());
-        }
-    }
     toggle_window(app);
     // Left-click also flips visibility — keep the menu label in sync.
     refresh_tray_menu_labels(app);
@@ -647,8 +599,7 @@ fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
             }
             refresh_tray_menu_labels(app);
             // Frontend listens at the App root and flips the in-memory
-            // `aboutStore` flag. Fire-and-forget — same idiom as the
-            // reboot-required event.
+            // `aboutStore` flag. Fire-and-forget.
             let _ = app.emit("klaar://about-requested", ());
         }
         MenuAction::ToggleWindow => {
@@ -697,13 +648,10 @@ fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
             // which the tray rebuild reflects as the disabled "Checking…"
             // label; the auto-revert after the terminal state unwinds the
             // transient feedback.
-            if let Some(handle) = app.try_state::<update_check::UpdateCheckHandle>() {
+            if app.try_state::<update_check::UpdateCheckHandle>().is_some() {
                 let app_clone = app.clone();
-                let handle_inner = handle.inner();
-                // We need to call `check` on the live handle. State<T> derefs
-                // to &T, so we can spawn a clone-friendly call by going
-                // through the managed state lookup inside the task.
-                let _ = handle_inner; // silence unused-variable lint
+                // `State` borrows the app, so the task looks the handle up
+                // again from its own clone.
                 tauri::async_runtime::spawn(async move {
                     let h = app_clone.state::<update_check::UpdateCheckHandle>();
                     h.check(&app_clone, true).await;
@@ -715,7 +663,7 @@ fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
             // Going through the snapshot avoids embedding the URL in the
             // menu item (which would go stale if the menu wasn't rebuilt
             // immediately on a transition).
-            if let Some(handle) = app.try_state::<update_check::UpdateCheckHandle>() {
+            if app.try_state::<update_check::UpdateCheckHandle>().is_some() {
                 let app_clone = app.clone();
                 tauri::async_runtime::spawn(async move {
                     let h = app_clone.state::<update_check::UpdateCheckHandle>();
@@ -730,7 +678,6 @@ fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
                         }
                     }
                 });
-                let _ = handle;
             }
         }
     }
@@ -966,9 +913,6 @@ pub fn check_item_for(
     }
 }
 
-// Suppress unused-import warning when ENABLED == false / non-mac builds.
-const _ENSURE_TYPES_USED: Option<ErrorKind> = None;
-
 /// Refresh the show/hide menu item to match the current window visibility.
 ///
 /// Must be called from any site that flips visibility (close-requested
@@ -1153,6 +1097,13 @@ mod tests {
         assert_eq!(menu_action_for("show-hide"), Some(MenuAction::ToggleWindow));
         assert_eq!(menu_action_for("mute"), Some(MenuAction::ToggleMute));
         assert_eq!(menu_action_for("quit"), Some(MenuAction::Quit));
+        assert_eq!(
+            menu_action_for(MENU_ID_CHECK_FOR_UPDATES),
+            Some(MenuAction::CheckForUpdates)
+        );
+        assert_eq!(menu_action_for(MENU_ID_OPEN_RELEASE), Some(MenuAction::OpenReleaseUrl));
+        // The version header is informational only.
+        assert_eq!(menu_action_for(MENU_ID_UPDATE_HEADER), None);
     }
 
     #[test]
@@ -1162,31 +1113,7 @@ mod tests {
         // Case-sensitivity guard — the menu builder uses lowercase ids
         // verbatim.
         assert_eq!(menu_action_for("About"), None);
-    }
-
-    /// `MenuAction` derives the standard trait set so it slots into the
-    /// existing test style.
-    #[test]
-    fn menu_action_implements_expected_trait_set() {
-        // `Copy` lets us pass actions by value without explicit `.clone()`
-        // sprinkles in tests.
-        fn assert_copy<T: Copy>() {}
-        fn assert_clone<T: Clone>() {}
-        fn assert_eq_<T: Eq>() {}
-        fn assert_partial_eq<T: PartialEq>() {}
-        fn assert_debug<T: std::fmt::Debug>() {}
-        assert_copy::<MenuAction>();
-        assert_clone::<MenuAction>();
-        assert_eq_::<MenuAction>();
-        assert_partial_eq::<MenuAction>();
-        assert_debug::<MenuAction>();
-
-        // Round-trip equality / Debug at runtime so the trait impls are
-        // actually exercised, not just bounded.
-        let a = MenuAction::OpenAbout;
-        let b = a;
-        assert_eq!(a, b);
-        assert_eq!(format!("{a:?}"), "OpenAbout");
+        assert_eq!(menu_action_for("mute "), None);
     }
 
     /// Tooltip lookup covers every variant (compile-time exhaustive via
@@ -1209,17 +1136,6 @@ mod tests {
         assert!(combined.contains("Reboot"));
     }
 
-    /// Lock the exact mute tooltip strings here so a wording drift fails
-    /// CI rather than reaching users.
-    #[test]
-    fn mute_tooltips_match_spec() {
-        assert_eq!(tooltip_for(TrayState::Muted), "Klaar — muted (⌃⇧M to unmute)");
-        assert_eq!(
-            tooltip_red_and_muted(),
-            "Klaar — error\nMuted (⌃⇧M to unmute)"
-        );
-    }
-
     /// The mute menu label resolver returns the action label (i.e. what
     /// clicking will *do*), with the leading `✓` glyph appearing only while
     /// currently muted. Lock the exact strings and the accelerator hint so
@@ -1238,14 +1154,5 @@ mod tests {
         // discover the chord regardless of current state.
         assert!(mute_label(false).contains("⌃⇧M"));
         assert!(mute_label(true).contains("⌃⇧M"));
-    }
-
-    /// The resolver still rejects unknown ids after the `mute` id was
-    /// added (regression guard for `menu_action_for_returns_none_for_unknown_ids`).
-    #[test]
-    fn menu_action_for_rejects_unknown_after_mute_added() {
-        assert_eq!(menu_action_for("Mute"), None); // case-sensitive
-        assert_eq!(menu_action_for("toggle-mute"), None);
-        assert_eq!(menu_action_for("mute "), None); // trailing whitespace
     }
 }

@@ -368,17 +368,9 @@ pub fn run() {
 
             init_tray(app.handle())?;
 
-            // Update-check pipeline (Rust-owned). When `update_check::ENABLED`
-            // is `false`, this only registers the managed handle so the IPC
-            // commands can return the canonical "disabled" error — no
-            // triggers, no network. When `true`, T1 (launch grace) and
-            // T3 (NSWorkspace wake) are wired up here and run for the
-            // remainder of the process lifetime.
+            // Update-check pipeline: registers the managed handle and, when
+            // `update_check::ENABLED`, the launch / wake / periodic triggers.
             update_check::register(app.handle());
-            // Initial tray rebuild from the seed state — picks up the
-            // ENABLED-gated layout (omits the "Check for Updates…" item
-            // when disabled).
-            tray::rebuild_for_update_status(app.handle(), &update_check::UpdateStatus::Idle);
 
             // ── Global mute hotkey (Ctrl+Shift+M) ───────────────────────
             // Registered AFTER the tray + engine handle are live so the
