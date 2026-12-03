@@ -9,22 +9,8 @@ import {
   SelectTrigger,
 } from "@/components/ui/select";
 import type { EqBand, FilterType } from "@/store/dspStore";
-import { eqKnobRange } from "@/lib/dspParams";
+import { FILTER_TYPES, FILTER_TYPE_LABELS, eqKnobRange } from "@/lib/dspParams";
 import { a11y } from "@/i18n/a11yStrings";
-
-// Filter type catalogue. The `label` is shown in the dropdown rows next to
-// the glyph and used as the trigger's accessible name; the trigger itself
-// renders only the icon to keep the band column compact (Pro-Q / EQ Eight
-// convention).
-const FILTER_TYPES: { value: FilterType; label: string }[] = [
-  { value: "bell", label: "Bell" },
-  { value: "highPass", label: "High Pass" },
-  { value: "highPass48", label: "High Pass ×4" },
-  { value: "lowPass", label: "Low Pass" },
-  { value: "lowPass48", label: "Low Pass ×4" },
-  { value: "highShelf", label: "High Shelf" },
-  { value: "lowShelf", label: "Low Shelf" },
-];
 
 interface Props {
   index: number;
@@ -104,12 +90,14 @@ export function EqBandControls({ index, band, onChange, eqBypassed }: Props) {
             <FilterTypeIcon type={band.filterType} width={14} />
           </span>
         </SelectTrigger>
+        {/* Rows show the glyph and its label; the trigger only the glyph,
+            to keep the band column compact (Pro-Q / EQ Eight convention). */}
         <SelectContent>
           {FILTER_TYPES.map((ft) => (
-            <SelectItem key={ft.value} value={ft.value} className="text-xs">
+            <SelectItem key={ft} value={ft} className="text-xs">
               <span className="flex items-center gap-2">
-                <FilterTypeIcon type={ft.value} width={14} />
-                <span>{ft.label}</span>
+                <FilterTypeIcon type={ft} width={14} />
+                <span>{FILTER_TYPE_LABELS[ft]}</span>
               </span>
             </SelectItem>
           ))}

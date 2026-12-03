@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { FilterType } from "@/store/dspStore";
 import type { AudioDevice } from "@/generated/ipc/AudioDevice";
+import { FILTER_TYPES } from "@/lib/dspParams";
 import {
   FALLBACK_SAMPLE_RATE,
   combinedMagnitudeResponse,
@@ -54,16 +55,6 @@ const REFERENCES: Reference[] = [
   { filterType: "lowPass48", frequency: 10000, gain: 0, q: 1.5, sampleRate: 48000, coeffs: [2.803309e-1, 5.606618e-1, 2.803309e-1, -3.91564e-1, 5.128876e-1], magnitudesDb: [-0.0000, 0.0000, 0.0000, 0.0001, 0.0009, 0.0038, 0.0160, 0.0799, 1.1696, -17.1030, -56.4212, -109.8430] },
 ];
 
-const ALL_FILTER_TYPES: FilterType[] = [
-  "bell",
-  "highPass",
-  "lowPass",
-  "highShelf",
-  "lowShelf",
-  "highPass48",
-  "lowPass48",
-];
-
 function label(r: Reference): string {
   return `${r.filterType} ${r.frequency} Hz ${r.gain} dB Q${r.q} @ ${r.sampleRate}`;
 }
@@ -71,7 +62,7 @@ function label(r: Reference): string {
 describe("eqMath matches the Rust engine", () => {
   it("has a reference for every filter type", () => {
     const covered = new Set(REFERENCES.map((r) => r.filterType));
-    for (const ft of ALL_FILTER_TYPES) expect(covered.has(ft), ft).toBe(true);
+    for (const ft of FILTER_TYPES) expect(covered.has(ft), ft).toBe(true);
   });
 
   it.each(REFERENCES.map((r) => [label(r), r] as const))(
@@ -116,7 +107,7 @@ describe("eqMath stays finite", () => {
   const gains = [-24, -6, 0, 6, 24];
   const bandFreqs = [20, 1000, 20000];
 
-  it.each(ALL_FILTER_TYPES)("%s produces no NaN or Infinity", (filterType) => {
+  it.each(FILTER_TYPES)("%s produces no NaN or Infinity", (filterType) => {
     for (const sampleRate of sampleRates) {
       for (const q of qs) {
         for (const gain of gains) {

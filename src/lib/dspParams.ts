@@ -18,16 +18,22 @@ import type { FilterType } from "@/generated/ipc/FilterType";
 // times use their `set_param` names (`attack`/`release`), not the profile's
 // (`attackMs`/`releaseMs`).
 
-/** Every filter type; a `Record` so a type added in Rust must be listed. */
-const FILTER_TYPES: Record<FilterType, true> = {
-  bell: true,
-  highPass: true,
-  lowPass: true,
-  highShelf: true,
-  lowShelf: true,
-  highPass48: true,
-  lowPass48: true,
+/**
+ * Every filter type with its menu label, in menu order. A `Record`, so a
+ * type added in Rust doesn't compile until it has a label here.
+ */
+export const FILTER_TYPE_LABELS: Record<FilterType, string> = {
+  bell: "Bell",
+  highPass: "High Pass",
+  highPass48: "High Pass ×4",
+  lowPass: "Low Pass",
+  lowPass48: "Low Pass ×4",
+  highShelf: "High Shelf",
+  lowShelf: "Low Shelf",
 };
+
+/** Every filter type, in menu order. */
+export const FILTER_TYPES = Object.keys(FILTER_TYPE_LABELS) as readonly FilterType[];
 
 export type { FilterType };
 
@@ -72,7 +78,7 @@ export const PARAM_RANGES: ParamTable = table.effects;
 export const EQ_BAND_RANGES: Record<EqBandParam, ParamRange> = table.eqBand;
 
 function asFilterType(name: string): FilterType {
-  const known = (Object.keys(FILTER_TYPES) as FilterType[]).find((t) => t === name);
+  const known = FILTER_TYPES.find((t) => t === name);
   if (!known) throw new Error(`dsp-params.json: unknown filter type "${name}"`);
   return known;
 }
