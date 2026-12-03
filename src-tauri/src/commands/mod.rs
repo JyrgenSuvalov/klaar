@@ -6,21 +6,21 @@ pub mod driver;
 pub mod mute;
 pub mod system;
 
+use crate::audio_engine::AudioEngine;
+use crate::device_manager::{self, AudioDevice};
+use crate::device_monitor::DeviceMonitor;
+use crate::dsp::params::FilterType;
+use crate::dsp::spectrum::SpectrumReader;
+use crate::dsp::DspParams;
+use crate::engine_error::EngineError;
+use crate::engine_state::{AudioEngineState, MeterData};
+use crate::profile_manager::{AllDspParams, ProfileManager, ProfileSummary};
+use crate::recording_manager::RecordingManager;
+use crate::settings_manager::{AppSettings, SettingsManager};
+use crate::tray::{set_tray_state, TrayState};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
-use crate::device_manager::{self, AudioDevice};
-use crate::device_monitor::DeviceMonitor;
-use crate::engine_error::EngineError;
-use crate::engine_state::{AudioEngineState, MeterData};
-use crate::audio_engine::AudioEngine;
-use crate::tray::{set_tray_state, TrayState};
-use crate::dsp::DspParams;
-use crate::dsp::params::FilterType;
-use crate::dsp::spectrum::SpectrumReader;
-use crate::profile_manager::{ProfileManager, ProfileSummary, AllDspParams};
-use crate::recording_manager::RecordingManager;
-use crate::settings_manager::{SettingsManager, AppSettings};
 
 /// Event telling the frontend the engine stopped because a device it was
 /// using went away (or changed format). The frontend shows the
@@ -123,7 +123,10 @@ impl EngineHandle {
 
     /// Record a successful start. Caller holds the engine lock.
     fn mark_started_locked(&self, spectrum_reader: SpectrumReader) -> u64 {
-        *self.spectrum_reader.lock().unwrap_or_else(|e| e.into_inner()) = Some(spectrum_reader);
+        *self
+            .spectrum_reader
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(spectrum_reader);
         self.running.store(true, Ordering::Release);
         self.run_generation.fetch_add(1, Ordering::AcqRel) + 1
     }
@@ -131,7 +134,10 @@ impl EngineHandle {
     /// Drop everything tied to a run. Caller holds the engine lock and has
     /// already stopped (or failed to start) the engine.
     fn clear_run_locked(&self) {
-        *self.spectrum_reader.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self
+            .spectrum_reader
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
         *self.monitor.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.running.store(false, Ordering::Release);
     }
@@ -228,8 +234,14 @@ pub fn set_processing_enabled<R: Runtime>(
     handle: State<'_, EngineHandle>,
     settings_mgr: State<'_, SettingsManager>,
 ) -> Result<(), String> {
-    log::info!("Processing {}", if enabled { "enabled" } else { "disabled" });
-    handle.state.processing_enabled.store(enabled, Ordering::Relaxed);
+    log::info!(
+        "Processing {}",
+        if enabled { "enabled" } else { "disabled" }
+    );
+    handle
+        .state
+        .processing_enabled
+        .store(enabled, Ordering::Relaxed);
 
     // Persist to settings
     if let Err(e) = settings_mgr.update(|s| s.processing_enabled = enabled) {
@@ -381,8 +393,8 @@ pub(crate) async fn try_start_engine<R: Runtime>(
 
     // Resolve device IDs before starting (needed for monitor).
     let input_id = device_manager::get_device_id_by_uid(&in_uid)?;
-    let output_id = device_manager::get_device_id_by_uid(out_uid)
-        .map_err(|_| EngineError::DriverMissing)?;
+    let output_id =
+        device_manager::get_device_id_by_uid(out_uid).map_err(|_| EngineError::DriverMissing)?;
 
     log::info!("Starting audio engine: input={in_uid}, output={out_uid}");
 
@@ -440,7 +452,9 @@ pub(crate) fn route_param(p: &DspParams, effect: &str, param: &str, v: f32) -> R
         // The de-esser's `reduction` was replaced by `ratio`; name the
         // replacement so a stale caller fails loudly with a useful hint.
         if effect == param_table::DE_ESSER && param == "reduction" {
-            return Err("deEsser.reduction was replaced by 'ratio' in profile schema v2".to_string());
+            return Err(
+                "deEsser.reduction was replaced by 'ratio' in profile schema v2".to_string(),
+            );
         }
         return Err(format!("Unknown parameter: {effect}.{param}"));
     };
@@ -500,7 +514,10 @@ mod tests {
     }
 
     fn handle() -> EngineHandle {
-        EngineHandle::new(Arc::new(AudioEngineState::new()), Arc::new(DspParams::new()))
+        EngineHandle::new(
+            Arc::new(AudioEngineState::new()),
+            Arc::new(DspParams::new()),
+        )
     }
 
     #[test]
@@ -577,8 +594,17 @@ mod tests {
                 assert_eq!(DspParams::get_f32(atomic), v, "{}.{}", d.effect, d.key);
             }
             for bad in [d.range.min - 1.0, d.range.max + 1.0, f32::NAN] {
-                assert!(route_param(&p, d.effect, d.key, bad).is_err(), "{}.{} = {bad}", d.effect, d.key);
-                assert_eq!(DspParams::get_f32(atomic), d.range.max, "a rejected value must not be written");
+                assert!(
+                    route_param(&p, d.effect, d.key, bad).is_err(),
+                    "{}.{} = {bad}",
+                    d.effect,
+                    d.key
+                );
+                assert_eq!(
+                    DspParams::get_f32(atomic),
+                    d.range.max,
+                    "a rejected value must not be written"
+                );
             }
         }
     }
@@ -586,19 +612,35 @@ mod tests {
     #[test]
     fn unknown_names_and_legacy_reduction_are_rejected() {
         let p = DspParams::new();
-        assert!(route_param(&p, "reverb", "mix", 0.5).unwrap_err().contains("reverb.mix"));
-        assert!(route_param(&p, "eq", "gain", 0.0).is_err(), "EQ goes through set_eq_band");
-        assert!(route_param(&p, "deEsser", "reduction", 6.0).unwrap_err().contains("ratio"));
+        assert!(route_param(&p, "reverb", "mix", 0.5)
+            .unwrap_err()
+            .contains("reverb.mix"));
+        assert!(
+            route_param(&p, "eq", "gain", 0.0).is_err(),
+            "EQ goes through set_eq_band"
+        );
+        assert!(route_param(&p, "deEsser", "reduction", 6.0)
+            .unwrap_err()
+            .contains("ratio"));
     }
 
     fn band(filter_type: FilterType, frequency: f64, gain: f64, q: f64) -> EqBandUpdate {
-        EqBandUpdate { enabled: true, filter_type, frequency, gain, q }
+        EqBandUpdate {
+            enabled: true,
+            filter_type,
+            frequency,
+            gain,
+            q,
+        }
     }
 
     #[test]
     fn eq_band_update_writes_a_valid_band() {
         let p = DspParams::new();
-        let update = EqBandUpdate { enabled: false, ..band(FilterType::LowShelf, 120.0, -6.0, 0.7) };
+        let update = EqBandUpdate {
+            enabled: false,
+            ..band(FilterType::LowShelf, 120.0, -6.0, 0.7)
+        };
         route_eq_band(&p, 7, &update).unwrap();
         let b = &p.eq_bands[7];
         assert!(!b.get_enabled());
@@ -634,7 +676,11 @@ mod tests {
         use crate::profile_manager::{AllDspParams, EqBandData};
         let p = DspParams::new();
         let mut stored = AllDspParams::default();
-        stored.eq.bands[2] = EqBandData { frequency: 25_000.0, q: 0.0, ..EqBandData::default() };
+        stored.eq.bands[2] = EqBandData {
+            frequency: 25_000.0,
+            q: 0.0,
+            ..EqBandData::default()
+        };
         stored.compressor.ratio = 50.0;
 
         let loaded = p.apply_profile(&stored);
@@ -658,10 +704,20 @@ mod tests {
     /// `set_eq_band` and comes back under the same name.
     #[test]
     fn every_ui_filter_type_round_trips_through_set_eq_band() {
-        let names = ["bell", "highPass", "lowPass", "highShelf", "lowShelf", "highPass48", "lowPass48"];
+        let names = [
+            "bell",
+            "highPass",
+            "lowPass",
+            "highShelf",
+            "lowShelf",
+            "highPass48",
+            "lowPass48",
+        ];
         let p = DspParams::new();
         for (i, name) in names.into_iter().enumerate() {
-            let json = format!(r#"{{"enabled":true,"filterType":"{name}","frequency":80,"gain":0,"q":0.7}}"#);
+            let json = format!(
+                r#"{{"enabled":true,"filterType":"{name}","frequency":80,"gain":0,"q":0.7}}"#
+            );
             let update: EqBandUpdate = serde_json::from_str(&json).unwrap();
             route_eq_band(&p, i, &update).unwrap();
             let readback = serde_json::to_value(&p.get_all_params().eq.bands[i]).unwrap();
@@ -673,8 +729,13 @@ mod tests {
     #[test]
     fn set_eq_band_rejects_unknown_and_internal_filter_types() {
         for name in ["bandPass", "unknown", "bandStop", "HighPass", ""] {
-            let json = format!(r#"{{"enabled":true,"filterType":"{name}","frequency":80,"gain":0,"q":0.7}}"#);
-            assert!(serde_json::from_str::<EqBandUpdate>(&json).is_err(), "{name}");
+            let json = format!(
+                r#"{{"enabled":true,"filterType":"{name}","frequency":80,"gain":0,"q":0.7}}"#
+            );
+            assert!(
+                serde_json::from_str::<EqBandUpdate>(&json).is_err(),
+                "{name}"
+            );
         }
     }
 
@@ -707,11 +768,11 @@ pub fn set_bypass(
 ) -> Result<(), String> {
     let p = &handle.dsp_params;
     match effect.as_str() {
-        "noiseGate"  => p.bypass_gate.store(bypassed, Ordering::Relaxed),
-        "eq"         => p.bypass_eq.store(bypassed, Ordering::Relaxed),
-        "deEsser"    => p.bypass_deesser.store(bypassed, Ordering::Relaxed),
+        "noiseGate" => p.bypass_gate.store(bypassed, Ordering::Relaxed),
+        "eq" => p.bypass_eq.store(bypassed, Ordering::Relaxed),
+        "deEsser" => p.bypass_deesser.store(bypassed, Ordering::Relaxed),
         "compressor" => p.bypass_compressor.store(bypassed, Ordering::Relaxed),
-        "limiter"    => p.bypass_limiter.store(bypassed, Ordering::Relaxed),
+        "limiter" => p.bypass_limiter.store(bypassed, Ordering::Relaxed),
         _ => return Err(format!("Unknown effect: {effect}")),
     }
     Ok(())
@@ -733,7 +794,11 @@ pub struct EqBandUpdate {
 /// Validate a band update against `param_table` and write it. Like
 /// `route_param`, an out-of-range value (or NaN) is rejected and the band is
 /// left untouched; nothing is written unless every field is valid.
-pub(crate) fn route_eq_band(p: &DspParams, band_index: usize, band: &EqBandUpdate) -> Result<(), String> {
+pub(crate) fn route_eq_band(
+    p: &DspParams,
+    band_index: usize,
+    band: &EqBandUpdate,
+) -> Result<(), String> {
     use crate::dsp::param_table::{EQ_BAND_COUNT, EQ_FREQUENCY, EQ_GAIN, EQ_Q};
 
     let Some(target) = p.eq_bands.get(band_index) else {
@@ -771,7 +836,10 @@ pub fn set_eq_band(
 pub fn list_profiles(
     profile_mgr: State<'_, Mutex<ProfileManager>>,
 ) -> Result<Vec<ProfileSummary>, String> {
-    profile_mgr.lock().map_err(|e| format!("Lock poisoned: {e}"))?.list()
+    profile_mgr
+        .lock()
+        .map_err(|e| format!("Lock poisoned: {e}"))?
+        .list()
 }
 
 #[tauri::command]
@@ -782,7 +850,10 @@ pub fn save_profile(
     settings_mgr: State<'_, SettingsManager>,
 ) -> Result<ProfileSummary, String> {
     let params = handle.dsp_params.get_all_params();
-    let summary = profile_mgr.lock().map_err(|e| format!("Lock poisoned: {e}"))?.save(&name, params)?;
+    let summary = profile_mgr
+        .lock()
+        .map_err(|e| format!("Lock poisoned: {e}"))?
+        .save(&name, params)?;
     log::info!("Profile saved: '{}' (id={})", name, summary.id);
 
     // Set the newly saved profile as active
@@ -801,7 +872,10 @@ pub fn load_profile(
     settings_mgr: State<'_, SettingsManager>,
 ) -> Result<AllDspParams, String> {
     log::info!("Loading profile: {id}");
-    let profile = profile_mgr.lock().map_err(|e| format!("Lock poisoned: {e}"))?.load(&id)?;
+    let profile = profile_mgr
+        .lock()
+        .map_err(|e| format!("Lock poisoned: {e}"))?
+        .load(&id)?;
     // Apply all parameters to the engine atomics; the UI gets the values
     // as loaded (clamped), not as stored.
     let params = handle.dsp_params.apply_profile(&profile.dsp_params());
@@ -821,7 +895,10 @@ pub fn update_profile(
     profile_mgr: State<'_, Mutex<ProfileManager>>,
 ) -> Result<ProfileSummary, String> {
     let params = handle.dsp_params.get_all_params();
-    profile_mgr.lock().map_err(|e| format!("Lock poisoned: {e}"))?.update(&id, params)
+    profile_mgr
+        .lock()
+        .map_err(|e| format!("Lock poisoned: {e}"))?
+        .update(&id, params)
 }
 
 #[tauri::command]
@@ -831,7 +908,10 @@ pub fn delete_profile(
     settings_mgr: State<'_, SettingsManager>,
 ) -> Result<(), String> {
     log::info!("Deleting profile: {id}");
-    profile_mgr.lock().map_err(|e| format!("Lock poisoned: {e}"))?.delete(&id)?;
+    profile_mgr
+        .lock()
+        .map_err(|e| format!("Lock poisoned: {e}"))?
+        .delete(&id)?;
 
     // If deleted profile was active, clear active profile
     let settings = settings_mgr.get();
@@ -849,9 +929,7 @@ pub fn delete_profile(
 // ────────────────────────────────────────────────────────────────────────────
 
 #[tauri::command]
-pub fn get_settings(
-    settings_mgr: State<'_, SettingsManager>,
-) -> AppSettings {
+pub fn get_settings(settings_mgr: State<'_, SettingsManager>) -> AppSettings {
     settings_mgr.get()
 }
 
@@ -865,9 +943,13 @@ pub fn set_auto_launch<R: Runtime>(
 
     let autostart = app.autolaunch();
     if enabled {
-        autostart.enable().map_err(|e| format!("Failed to enable auto-launch: {e}"))?;
+        autostart
+            .enable()
+            .map_err(|e| format!("Failed to enable auto-launch: {e}"))?;
     } else {
-        autostart.disable().map_err(|e| format!("Failed to disable auto-launch: {e}"))?;
+        autostart
+            .disable()
+            .map_err(|e| format!("Failed to disable auto-launch: {e}"))?;
     }
 
     settings_mgr.update(|s| {
@@ -973,19 +1055,30 @@ pub async fn restore_session<R: Runtime>(
     // 2. Load active profile (if set)
     let mut loaded_profile_params = None;
     if let Some(ref profile_id) = settings.active_profile_id {
-        match profile_mgr.lock().map_err(|e| format!("Lock poisoned: {e}"))?.load(profile_id) {
+        match profile_mgr
+            .lock()
+            .map_err(|e| format!("Lock poisoned: {e}"))?
+            .load(profile_id)
+        {
             Ok(profile) => {
-                loaded_profile_params = Some(handle.dsp_params.apply_profile(&profile.dsp_params()));
+                loaded_profile_params =
+                    Some(handle.dsp_params.apply_profile(&profile.dsp_params()));
             }
             Err(_) => {
-                warnings.push(format!("Saved profile '{}' not found, using defaults", profile_id));
+                warnings.push(format!(
+                    "Saved profile '{}' not found, using defaults",
+                    profile_id
+                ));
                 settings_mgr.update(|s| s.active_profile_id = None).ok();
             }
         }
     }
 
     // 3. Restore processing state
-    handle.state.processing_enabled.store(settings.processing_enabled, Ordering::Relaxed);
+    handle
+        .state
+        .processing_enabled
+        .store(settings.processing_enabled, Ordering::Relaxed);
 
     // 4. Start the engine when the saved input is there. A persistent
     //    mic-permission denial surfaces as a structured warning so the
@@ -1038,7 +1131,10 @@ mod restore_tests {
 
     #[test]
     fn classify_saved_input_covers_all_cases() {
-        assert_eq!(classify_saved_input(None, |_| unreachable!()), SavedInput::NotSet);
+        assert_eq!(
+            classify_saved_input(None, |_| unreachable!()),
+            SavedInput::NotSet
+        );
         assert_eq!(
             classify_saved_input(Some("mic"), |_| true),
             SavedInput::Available("mic".into())
@@ -1052,7 +1148,13 @@ mod restore_tests {
     #[test]
     fn started_engine_reports_started() {
         let saved = SavedInput::Available("mic".into());
-        let r = finish_restore(settings_with_input(Some("mic")), None, vec![], &saved, Some(Ok(true)));
+        let r = finish_restore(
+            settings_with_input(Some("mic")),
+            None,
+            vec![],
+            &saved,
+            Some(Ok(true)),
+        );
         assert!(r.engine_started);
         assert!(!r.input_device_missing);
         assert!(r.warnings.is_empty());
@@ -1062,7 +1164,13 @@ mod restore_tests {
     fn deliberately_not_started_is_not_reported_as_started() {
         // try_start_engine returns Ok(false) when a reboot is pending.
         let saved = SavedInput::Available("mic".into());
-        let r = finish_restore(settings_with_input(Some("mic")), None, vec![], &saved, Some(Ok(false)));
+        let r = finish_restore(
+            settings_with_input(Some("mic")),
+            None,
+            vec![],
+            &saved,
+            Some(Ok(false)),
+        );
         assert!(!r.engine_started);
         assert!(r.warnings.is_empty());
     }
@@ -1075,20 +1183,31 @@ mod restore_tests {
             None,
             vec![],
             &saved,
-            Some(Err(EngineError::SampleRateMismatch("44100 vs 48000".into()))),
+            Some(Err(EngineError::SampleRateMismatch(
+                "44100 vs 48000".into(),
+            ))),
         );
         assert!(!r.engine_started);
         assert_eq!(
             r.warnings,
             vec!["Failed to start audio engine: sample_rate_mismatch: 44100 vs 48000".to_string()]
         );
-        assert_eq!(r.engine_start_error, Some(EngineError::SampleRateMismatch("44100 vs 48000".into())));
+        assert_eq!(
+            r.engine_start_error,
+            Some(EngineError::SampleRateMismatch("44100 vs 48000".into()))
+        );
     }
 
     #[test]
     fn missing_saved_input_is_kept_and_flagged() {
         let saved = SavedInput::Unavailable("usb-mic".into());
-        let r = finish_restore(settings_with_input(Some("usb-mic")), None, vec![], &saved, None);
+        let r = finish_restore(
+            settings_with_input(Some("usb-mic")),
+            None,
+            vec![],
+            &saved,
+            None,
+        );
         assert!(!r.engine_started);
         assert!(r.input_device_missing);
         assert_eq!(r.settings.input_device_id.as_deref(), Some("usb-mic"));
@@ -1113,7 +1232,13 @@ mod restore_tests {
 
     #[test]
     fn result_serialises_with_camel_case_flags() {
-        let r = finish_restore(settings_with_input(None), None, vec![], &SavedInput::NotSet, None);
+        let r = finish_restore(
+            settings_with_input(None),
+            None,
+            vec![],
+            &SavedInput::NotSet,
+            None,
+        );
         let json = serde_json::to_value(&r).unwrap();
         assert_eq!(json["engineStarted"], false);
         assert_eq!(json["inputDeviceMissing"], false);

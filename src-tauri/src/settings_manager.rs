@@ -38,7 +38,9 @@ pub struct AppSettings {
     pub launch_agent_args_version: u32,
 }
 
-fn default_true() -> bool { true }
+fn default_true() -> bool {
+    true
+}
 
 impl Default for AppSettings {
     fn default() -> Self {
@@ -83,7 +85,10 @@ impl SettingsManager {
 
     /// Get a clone of the current settings.
     pub fn get(&self) -> AppSettings {
-        self.settings.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Update settings via a closure, then auto-save to disk.
@@ -106,12 +111,10 @@ impl SettingsManager {
 
     fn load_from_disk(path: &std::path::Path) -> AppSettings {
         match fs::read_to_string(path) {
-            Ok(contents) => {
-                serde_json::from_str(&contents).unwrap_or_else(|e| {
-                    log::warn!("Corrupt settings.json, using defaults: {e}");
-                    AppSettings::default()
-                })
-            }
+            Ok(contents) => serde_json::from_str(&contents).unwrap_or_else(|e| {
+                log::warn!("Corrupt settings.json, using defaults: {e}");
+                AppSettings::default()
+            }),
             Err(_) => {
                 log::info!("No settings.json found, using defaults");
                 AppSettings::default()
@@ -122,8 +125,7 @@ impl SettingsManager {
     fn save_to_disk(path: &std::path::Path, settings: &AppSettings) -> Result<(), String> {
         let json = serde_json::to_string_pretty(settings)
             .map_err(|e| format!("Failed to serialize settings: {e}"))?;
-        fs::write(path, json)
-            .map_err(|e| format!("Failed to write settings.json: {e}"))
+        fs::write(path, json).map_err(|e| format!("Failed to write settings.json: {e}"))
     }
 }
 
@@ -163,7 +165,8 @@ mod tests {
                 s.active_profile_id = Some("profile-id-789".to_string());
                 s.auto_launch = true;
                 s.processing_enabled = false;
-            }).unwrap();
+            })
+            .unwrap();
         }
 
         // Load them back
@@ -261,7 +264,11 @@ mod tests {
         // SHALL produce `0` rather than failing the whole load.
         let dir = tempfile::tempdir().unwrap();
         let file_path = dir.path().join("settings.json");
-        fs::write(&file_path, r#"{"autoLaunch": true, "processingEnabled": true}"#).unwrap();
+        fs::write(
+            &file_path,
+            r#"{"autoLaunch": true, "processingEnabled": true}"#,
+        )
+        .unwrap();
         let mgr = SettingsManager::new(dir.path());
         let s = mgr.get();
         assert_eq!(s.launch_agent_args_version, 0);
@@ -275,7 +282,8 @@ mod tests {
 
         mgr.update(|s| {
             s.auto_launch = true;
-        }).unwrap();
+        })
+        .unwrap();
 
         // Verify file was written
         let contents = fs::read_to_string(dir.path().join("settings.json")).unwrap();

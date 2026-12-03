@@ -126,7 +126,8 @@ impl ClockBridge {
     fn publish(&self, stats: &DriftStats) {
         self.dropped.store(stats.dropped, Ordering::Relaxed);
         self.duplicated.store(stats.duplicated, Ordering::Relaxed);
-        self.underrun_samples.store(stats.underrun_samples, Ordering::Relaxed);
+        self.underrun_samples
+            .store(stats.underrun_samples, Ordering::Relaxed);
         self.realigns.store(stats.realigns, Ordering::Relaxed);
     }
 }
@@ -285,7 +286,9 @@ impl DriftReader {
                 self.mode = if hold == remaining {
                     Mode::Live
                 } else {
-                    Mode::Holding { remaining: remaining - hold }
+                    Mode::Holding {
+                        remaining: remaining - hold,
+                    }
                 };
             }
             Mode::FadingOut { adjust } => {
@@ -307,8 +310,13 @@ impl DriftReader {
     }
 
     fn window_len(&self) -> usize {
-        let ms = if self.mode == Mode::Starting { START_WINDOW_MS } else { LIVE_WINDOW_MS };
-        self.ms(ms).max(MIN_WINDOW_BLOCKS * self.in_block.max(self.out_block))
+        let ms = if self.mode == Mode::Starting {
+            START_WINDOW_MS
+        } else {
+            LIVE_WINDOW_MS
+        };
+        self.ms(ms)
+            .max(MIN_WINDOW_BLOCKS * self.in_block.max(self.out_block))
     }
 
     fn reset_window(&mut self) {
@@ -371,7 +379,9 @@ impl DriftReader {
             self.bridge.ring.discard(adjust as usize);
             Mode::Live
         } else if adjust < 0 {
-            Mode::Holding { remaining: adjust.unsigned_abs() as usize }
+            Mode::Holding {
+                remaining: adjust.unsigned_abs() as usize,
+            }
         } else {
             Mode::Live
         };
@@ -439,7 +449,11 @@ impl DriftReader {
         let step = 1.0 / self.ms(FADE_MS).max(1) as f32;
         let mut gain = self.gain;
         for s in out.iter_mut() {
-            gain = if gain < target { (gain + step).min(target) } else { (gain - step).max(target) };
+            gain = if gain < target {
+                (gain + step).min(target)
+            } else {
+                (gain - step).max(target)
+            };
             *s *= gain;
         }
         self.gain = gain;
@@ -502,7 +516,9 @@ mod tests {
     }
 
     fn max_step(x: &[f32]) -> f32 {
-        x.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
+        x.windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f32::max)
     }
 
     // ── splice smoothing ────────────────────────────────────────────────────
@@ -510,7 +526,9 @@ mod tests {
     /// A tone near its zero crossing, where neighbours differ the most.
     fn steep_tone(len: usize) -> Vec<f32> {
         let quarter = (SR / TONE_HZ / 2.0) as u64; // a zero crossing
-        (0..len as u64).map(|i| tone(quarter - len as u64 / 2 + i)).collect()
+        (0..len as u64)
+            .map(|i| tone(quarter - len as u64 / 2 + i))
+            .collect()
     }
 
     #[test]
@@ -522,12 +540,23 @@ mod tests {
         splice(&ring, &mut out, 1, true);
 
         assert!(ring.is_empty(), "consumes exactly one extra sample");
-        assert_eq!(out[..out.len() - SPLICE_SPAN], src[..out.len() - SPLICE_SPAN]);
-        assert_eq!(*out.last().unwrap(), *src.last().unwrap(), "span ends on an original sample");
+        assert_eq!(
+            out[..out.len() - SPLICE_SPAN],
+            src[..out.len() - SPLICE_SPAN]
+        );
+        assert_eq!(
+            *out.last().unwrap(),
+            *src.last().unwrap(),
+            "span ends on an original sample"
+        );
         // The span plays SPAN + 1 samples in SPAN, so local steps grow by
         // at most SPAN / (SPAN - 1), well under a plain drop's doubled step.
         let allowed = max_step(&src) * SPLICE_SPAN as f32 / (SPLICE_SPAN - 1) as f32;
-        assert!(max_step(&out) <= allowed + 1e-6, "{} > {allowed}", max_step(&out));
+        assert!(
+            max_step(&out) <= allowed + 1e-6,
+            "{} > {allowed}",
+            max_step(&out)
+        );
         let plain_drop_step = (src[SPLICE_SPAN / 2 + 1] - src[SPLICE_SPAN / 2 - 1]).abs();
         assert!(max_step(&out) < plain_drop_step);
     }
@@ -574,7 +603,13 @@ mod tests {
 
     impl Clocks {
         fn new(in_block: usize, out_block: usize, ppm: f64) -> Self {
-            Self { in_block, out_block, ppm, jitter: 0.001, input_start: 0.0 }
+            Self {
+                in_block,
+                out_block,
+                ppm,
+                jitter: 0.001,
+                input_start: 0.0,
+            }
         }
     }
 
@@ -601,7 +636,10 @@ mod tests {
     struct Lcg(u64);
     impl Lcg {
         fn unit(&mut self) -> f64 {
-            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             (self.0 >> 11) as f64 / (1u64 << 53) as f64
         }
     }
@@ -615,7 +653,10 @@ mod tests {
         let out_period = clocks.out_block as f64 / SR;
         let mut rng = Lcg(0x5eed);
 
-        let mut run = Run { min_leftover: i64::MAX, ..Run::default() };
+        let mut run = Run {
+            min_leftover: i64::MAX,
+            ..Run::default()
+        };
         let mut in_k = 0u64;
         let mut out_k = 0u64;
         let mut next_in = clocks.input_start + rng.unit() * clocks.jitter;
@@ -688,36 +729,70 @@ mod tests {
         let seconds = minutes * 60.0;
         let settle = 2.0;
         let run = simulate(clocks, seconds, settle, None);
-        let label = format!("{}→{} at {:+} ppm", clocks.in_block, clocks.out_block, clocks.ppm);
+        let label = format!(
+            "{}→{} at {:+} ppm",
+            clocks.in_block, clocks.out_block, clocks.ppm
+        );
 
-        assert!(run.live_at.is_some_and(|t| t < 0.2), "{label}: slow to go live: {:?}", run.live_at);
-        assert_eq!(run.stats.underrun_samples, 0, "{label}: zero-filled after settling: {run:?}");
-        assert_eq!(run.stats.realigns, 0, "{label}: realigned while tracking: {run:?}");
+        assert!(
+            run.live_at.is_some_and(|t| t < 0.2),
+            "{label}: slow to go live: {:?}",
+            run.live_at
+        );
+        assert_eq!(
+            run.stats.underrun_samples, 0,
+            "{label}: zero-filled after settling: {run:?}"
+        );
+        assert_eq!(
+            run.stats.realigns, 0,
+            "{label}: realigned while tracking: {run:?}"
+        );
         assert!(run.min_leftover >= 0, "{label}: FIFO ran dry: {run:?}");
 
         // Latency stays near the target: the band, one block-phase flip,
         // and the blocks in flight on top.
         let s = clocks.in_block.min(clocks.out_block);
         let bound = run.target + run.hysteresis + s + clocks.in_block + clocks.out_block;
-        assert!(run.max_fill <= bound, "{label}: fill {} exceeds {bound}: {run:?}", run.max_fill);
+        assert!(
+            run.max_fill <= bound,
+            "{label}: fill {} exceeds {bound}: {run:?}",
+            run.max_fill
+        );
 
         // Corrections remove exactly the surplus the faster clock produced,
         // give or take what the FIFO itself held at either end.
         let net = run.stats.dropped as i64 - run.stats.duplicated as i64;
         let surplus = run.input_samples as i64 - run.output_samples as i64;
         let slack = (bound + clocks.in_block) as i64;
-        assert!((net - surplus).abs() <= slack, "{label}: net {net} vs surplus {surplus}: {run:?}");
+        assert!(
+            (net - surplus).abs() <= slack,
+            "{label}: net {net} vs surplus {surplus}: {run:?}"
+        );
         let expected = clocks.ppm * 1e-6 * SR * (seconds - settle);
-        assert!((net as f64 - expected).abs() <= slack as f64, "{label}: net {net} vs drift {expected:.0}");
+        assert!(
+            (net as f64 - expected).abs() <= slack as f64,
+            "{label}: net {net} vs drift {expected:.0}"
+        );
         // And they go one way: no hunting back and forth.
-        let wrong_way = if clocks.ppm > 0.0 { run.stats.duplicated } else { run.stats.dropped };
-        assert!(wrong_way as usize <= s + run.hysteresis, "{label}: {wrong_way} corrections against the drift");
+        let wrong_way = if clocks.ppm > 0.0 {
+            run.stats.duplicated
+        } else {
+            run.stats.dropped
+        };
+        assert!(
+            wrong_way as usize <= s + run.hysteresis,
+            "{label}: {wrong_way} corrections against the drift"
+        );
 
         // Every correction is smooth: the tone never steps more than its
         // own steepest step, stretched by one span.
         let allowed = tone_max_step() * SPLICE_SPAN as f32 / (SPLICE_SPAN - 1) as f32
             * (1.0 + clocks.ppm.abs() as f32 * 1e-6);
-        assert!(run.max_step <= allowed + 1e-6, "{label}: step {} > {allowed}", run.max_step);
+        assert!(
+            run.max_step <= allowed + 1e-6,
+            "{label}: step {} > {allowed}",
+            run.max_step
+        );
     }
 
     #[test]
@@ -767,10 +842,17 @@ mod tests {
 
         assert!(!run.leaked_before_live, "backlog audible before the trim");
         let live = run.live_at.expect("never went live");
-        assert!(live < START_WINDOW_MS as f64 / 1000.0 + 0.05, "went live at {live:.3} s");
+        assert!(
+            live < START_WINDOW_MS as f64 / 1000.0 + 0.05,
+            "went live at {live:.3} s"
+        );
         // From then on the FIFO holds the target, not the 250 ms backlog.
         let ceiling = run.target + run.hysteresis + 512 + 512 + 512;
-        assert!(run.max_fill <= ceiling, "fill {} > {ceiling}: {run:?}", run.max_fill);
+        assert!(
+            run.max_fill <= ceiling,
+            "fill {} > {ceiling}: {run:?}",
+            run.max_fill
+        );
         assert_eq!(run.stats.underrun_samples, 0);
         assert_eq!(run.stats.realigns, 0);
     }
@@ -786,7 +868,10 @@ mod tests {
         assert!(run.live_at.is_some());
         let low = run.min_leftover;
         let (t, h) = (run.target as i64, run.hysteresis as i64);
-        assert!(low >= t - h && low <= t + h, "low point {low} outside {t}±{h}");
+        assert!(
+            low >= t - h && low <= t + h,
+            "low point {low} outside {t}±{h}"
+        );
         assert_eq!(run.stats.dropped + run.stats.duplicated, 0);
     }
 
@@ -797,7 +882,10 @@ mod tests {
         let run = simulate(clocks, 30.0, 0.5, None);
 
         let live = run.live_at.expect("never went live");
-        assert!(live > 0.3 && live < 0.3 + START_WINDOW_MS as f64 / 1000.0 + 0.1, "went live at {live:.3} s");
+        assert!(
+            live > 0.3 && live < 0.3 + START_WINDOW_MS as f64 / 1000.0 + 0.1,
+            "went live at {live:.3} s"
+        );
         assert_eq!(run.stats.underrun_samples, 0, "{run:?}");
         assert!(run.min_leftover >= 0);
     }
@@ -807,7 +895,10 @@ mod tests {
         let clocks = Clocks::new(512, 512, 0.0);
         // Healthy, then 150 ms with no mic callbacks, then healthy again.
         let run = simulate(clocks, 20.0, 3.0, Some((3.0, 3.15)));
-        assert!(run.stats.realigns >= 1, "starvation should realign: {run:?}");
+        assert!(
+            run.stats.realigns >= 1,
+            "starvation should realign: {run:?}"
+        );
 
         // Within a second of the input coming back, the FIFO is healthy.
         let after = simulate(clocks, 20.0, 4.2, Some((3.0, 3.15)));
@@ -841,7 +932,11 @@ mod tests {
         }
         assert_eq!(reader.stats().realigns, 1);
         assert_eq!(bridge.stats().realigns, 1, "published for diagnostics");
-        assert!(bridge.len() < backlog / 4, "backlog kept: {} of {backlog}", bridge.len());
+        assert!(
+            bridge.len() < backlog / 4,
+            "backlog kept: {} of {backlog}",
+            bridge.len()
+        );
         assert!(reader.is_live());
     }
 

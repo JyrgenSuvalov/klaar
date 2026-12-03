@@ -29,7 +29,10 @@ fn addr_scoped(selector: u32, scope: u32) -> AudioObjectPropertyAddress {
 
 #[test]
 fn plugin_has_known_properties() {
-    assert_eq!(plugin::has_property(&addr(kAudioObjectPropertyBaseClass)), 1);
+    assert_eq!(
+        plugin::has_property(&addr(kAudioObjectPropertyBaseClass)),
+        1
+    );
     assert_eq!(plugin::has_property(&addr(kAudioObjectPropertyClass)), 1);
     assert_eq!(plugin::has_property(&addr(kAudioObjectPropertyOwner)), 1);
     assert_eq!(
@@ -68,7 +71,8 @@ fn plugin_no_properties_settable() {
 fn plugin_base_class_is_object() {
     unsafe {
         let mut size: u32 = 0;
-        let status = plugin::get_property_data_size(&addr(kAudioObjectPropertyBaseClass), &mut size);
+        let status =
+            plugin::get_property_data_size(&addr(kAudioObjectPropertyBaseClass), &mut size);
         assert_eq!(status, kAudioHardwareNoError as OSStatus);
         assert_eq!(size, mem::size_of::<AudioClassID>() as u32);
 
@@ -366,14 +370,17 @@ fn device_available_sample_rates() {
             &mut size,
         );
         assert_eq!(status, kAudioHardwareNoError as OSStatus);
-        assert_eq!(
-            size,
-            (2 * mem::size_of::<AudioValueRange>()) as u32
-        );
+        assert_eq!(size, (2 * mem::size_of::<AudioValueRange>()) as u32);
 
         let mut ranges: [AudioValueRange; 2] = [
-            AudioValueRange { mMinimum: 0.0, mMaximum: 0.0 },
-            AudioValueRange { mMinimum: 0.0, mMaximum: 0.0 },
+            AudioValueRange {
+                mMinimum: 0.0,
+                mMaximum: 0.0,
+            },
+            AudioValueRange {
+                mMinimum: 0.0,
+                mMaximum: 0.0,
+            },
         ];
         let mut out_size: u32 = 0;
         let status = device::get_property_data(
@@ -427,10 +434,7 @@ fn device_zero_timestamp_period_is_16384() {
 
 #[test]
 fn device_has_latency_property() {
-    assert_eq!(
-        device::has_property(&addr(kAudioDevicePropertyLatency)),
-        1
-    );
+    assert_eq!(device::has_property(&addr(kAudioDevicePropertyLatency)), 1);
 }
 
 #[test]
@@ -544,7 +548,10 @@ fn device_streams_global_scope_lists_both_streams() {
         assert_eq!(out_size, 8);
         assert_eq!(
             values,
-            [constants::INPUT_STREAM_OBJECT_ID, constants::OUTPUT_STREAM_OBJECT_ID]
+            [
+                constants::INPUT_STREAM_OBJECT_ID,
+                constants::OUTPUT_STREAM_OBJECT_ID
+            ]
         );
     }
 }
@@ -1084,7 +1091,10 @@ fn positional_overwrite_at_n_plus_capacity() {
 
     let mut out = vec![99.0f32; 64 * CH];
     rb.read_at(0, &mut out);
-    assert!(out.iter().all(|&s| s == 0.0), "Lapped time must read as silence");
+    assert!(
+        out.iter().all(|&s| s == 0.0),
+        "Lapped time must read as silence"
+    );
 }
 
 #[test]
@@ -1095,7 +1105,10 @@ fn positional_underrun_returns_zeros_at_fresh_slot() {
     rb.reset();
     let mut out = vec![99.0f32; 128 * CH];
     rb.read_at(0, &mut out);
-    assert!(out.iter().all(|&s| s == 0.0), "Unwritten slot must be silence");
+    assert!(
+        out.iter().all(|&s| s == 0.0),
+        "Unwritten slot must be silence"
+    );
 }
 
 #[test]
@@ -1108,7 +1121,10 @@ fn positional_underrun_distant_slot_returns_zeros() {
 
     let mut out = vec![99.0f32; 32 * CH];
     rb.read_at(128, &mut out); // distant, unwritten slot
-    assert!(out.iter().all(|&s| s == 0.0), "Distant unwritten slot must be silence");
+    assert!(
+        out.iter().all(|&s| s == 0.0),
+        "Distant unwritten slot must be silence"
+    );
 }
 
 #[test]
@@ -1123,7 +1139,10 @@ fn positional_reset_zero_fills_storage() {
 
     let mut out = vec![99.0f32; 64 * CH];
     rb.read_at(0, &mut out);
-    assert!(out.iter().all(|&s| s == 0.0), "reset() must zero all storage");
+    assert!(
+        out.iter().all(|&s| s == 0.0),
+        "reset() must zero all storage"
+    );
 }
 
 #[test]
@@ -1184,7 +1203,10 @@ fn positional_read_past_last_write_is_silence() {
     let mut out = vec![99.0f32; 64 * CH];
     for t in (64..1024).step_by(64) {
         rb.read_at(t, &mut out);
-        assert!(out.iter().all(|&s| s == 0.0), "Read at {t} must be silence, not replay");
+        assert!(
+            out.iter().all(|&s| s == 0.0),
+            "Read at {t} must be silence, not replay"
+        );
     }
 }
 
@@ -1201,7 +1223,10 @@ fn positional_read_straddling_last_write_returns_written_part_only() {
     let mut out = vec![99.0f32; 64 * CH];
     rb.read_at(256, &mut out);
     assert_eq!(&out[..32 * CH], &fresh[..]);
-    assert!(out[32 * CH..].iter().all(|&s| s == 0.0), "Frames past the last write must be silence");
+    assert!(
+        out[32 * CH..].iter().all(|&s| s == 0.0),
+        "Frames past the last write must be silence"
+    );
 }
 
 #[test]
@@ -1304,7 +1329,10 @@ fn positional_concurrent_writer_reader() {
             rb_r.read_at(t, &mut out);
             for (i, &val) in out.iter().enumerate() {
                 let expected = (t as usize + i + 1) as f32;
-                assert!(val.is_finite(), "Non-finite at cycle {cycle} offset {i}: {val}");
+                assert!(
+                    val.is_finite(),
+                    "Non-finite at cycle {cycle} offset {i}: {val}"
+                );
                 assert_eq!(val, expected, "Mismatch at cycle {cycle} offset {i}");
                 if val != 0.0 {
                     matched_any_nonzero = true;
@@ -1312,7 +1340,10 @@ fn positional_concurrent_writer_reader() {
             }
             rc_r.store(cycle + 1, AtomicOrdering::Release);
         }
-        assert!(matched_any_nonzero, "Reader never observed any non-zero data");
+        assert!(
+            matched_any_nonzero,
+            "Reader never observed any non-zero data"
+        );
     });
 
     writer.join().expect("Writer thread panicked");
@@ -1359,9 +1390,8 @@ fn ensure_initialised() {
         // SAFETY: `driver_Initialize` accepts a null host — the test code path
         // only stores the host pointer and runs `init_audio()`. None of the
         // IO entry points we exercise below dereferences the host.
-        let status = unsafe {
-            crate::driver_Initialize(std::ptr::null_mut(), std::ptr::null_mut())
-        };
+        let status =
+            unsafe { crate::driver_Initialize(std::ptr::null_mut(), std::ptr::null_mut()) };
         assert_eq!(status, kAudioHardwareNoError as OSStatus);
     });
 }
@@ -1380,7 +1410,10 @@ fn setup() -> std::sync::MutexGuard<'static, ()> {
 /// given `sample_time`, passing `samples` as the main buffer. `samples.len()`
 /// must be `frames * CHANNEL_COUNT`.
 fn do_write_mix(sample_time: u64, samples: &[f32]) {
-    assert!(samples.len().is_multiple_of(CH), "samples must be a multiple of CHANNEL_COUNT");
+    assert!(
+        samples.len().is_multiple_of(CH),
+        "samples must be a multiple of CHANNEL_COUNT"
+    );
     let frames = (samples.len() / CH) as u32;
 
     // SAFETY: All fields in `AudioServerPlugInIOCycleInfo` are plain `repr(C)`
@@ -1405,13 +1438,19 @@ fn do_write_mix(sample_time: u64, samples: &[f32]) {
             std::ptr::null_mut(),
         )
     };
-    assert_eq!(status, kAudioHardwareNoError as OSStatus, "WriteMix returned non-zero status");
+    assert_eq!(
+        status, kAudioHardwareNoError as OSStatus,
+        "WriteMix returned non-zero status"
+    );
 }
 
 /// Call `driver_DoIOOperation` with `ReadInput` on the input stream at the
 /// given `sample_time`, filling `out`. `out.len()` must be `frames * CHANNEL_COUNT`.
 fn do_read_input(sample_time: u64, out: &mut [f32]) {
-    assert!(out.len().is_multiple_of(CH), "out must be a multiple of CHANNEL_COUNT");
+    assert!(
+        out.len().is_multiple_of(CH),
+        "out must be a multiple of CHANNEL_COUNT"
+    );
     let frames = (out.len() / CH) as u32;
 
     // SAFETY: See `do_write_mix` — same zero-init pattern; we set the field
@@ -1432,7 +1471,10 @@ fn do_read_input(sample_time: u64, out: &mut [f32]) {
             std::ptr::null_mut(),
         )
     };
-    assert_eq!(status, kAudioHardwareNoError as OSStatus, "ReadInput returned non-zero status");
+    assert_eq!(
+        status, kAudioHardwareNoError as OSStatus,
+        "ReadInput returned non-zero status"
+    );
 }
 
 #[test]
@@ -1449,7 +1491,10 @@ fn do_io_operation_roundtrip_at_same_sample_time() {
     let mut out = vec![0.0f32; FRAMES * CH];
     do_read_input(T, &mut out);
 
-    assert_eq!(out, input, "WriteMix → ReadInput at the same sample_time must be bit-exact");
+    assert_eq!(
+        out, input,
+        "WriteMix → ReadInput at the same sample_time must be bit-exact"
+    );
 }
 
 #[test]
@@ -1572,7 +1617,9 @@ fn do_io_operation_writer_stops_then_resumes() {
     const CAPACITY_FRAMES: u64 = 65_536;
 
     let payload = |cycle: u64| -> Vec<f32> {
-        (0..F * CH).map(|i| (cycle as usize * F * CH + i + 1) as f32).collect()
+        (0..F * CH)
+            .map(|i| (cycle as usize * F * CH + i + 1) as f32)
+            .collect()
     };
     let t_at = |cycle: u64| T_BASE + cycle * F as u64;
     let mut out = vec![0.0f32; F * CH];
@@ -1593,7 +1640,11 @@ fn do_io_operation_writer_stops_then_resumes() {
     for cycle in stop_cycle..stop_cycle + K + silent_cycles {
         do_read_input(t_at(cycle), &mut out);
         if cycle < stop_cycle + K {
-            assert_eq!(out, payload(cycle), "Already-written cycle {cycle} must still play");
+            assert_eq!(
+                out,
+                payload(cycle),
+                "Already-written cycle {cycle} must still play"
+            );
         } else {
             assert!(
                 out.iter().all(|&s| s == 0.0),
@@ -1608,9 +1659,16 @@ fn do_io_operation_writer_stops_then_resumes() {
         do_write_mix(t_at(cycle + K), &payload(cycle + K));
         do_read_input(t_at(cycle), &mut out);
         if cycle >= resume + K {
-            assert_eq!(out, payload(cycle), "Audio must return after resume (cycle {cycle})");
+            assert_eq!(
+                out,
+                payload(cycle),
+                "Audio must return after resume (cycle {cycle})"
+            );
         } else {
-            assert!(out.iter().all(|&s| s == 0.0), "Pre-resume frames must be silence");
+            assert!(
+                out.iter().all(|&s| s == 0.0),
+                "Pre-resume frames must be silence"
+            );
         }
     }
 }
@@ -1636,7 +1694,10 @@ fn clock_timestamps_are_period_aligned() {
 
     // sample_time must be a multiple of period
     let remainder = sample_time % (period as f64);
-    assert_eq!(remainder, 0.0, "sample_time {sample_time} not a multiple of period {period}");
+    assert_eq!(
+        remainder, 0.0,
+        "sample_time {sample_time} not a multiple of period {period}"
+    );
 }
 
 #[test]

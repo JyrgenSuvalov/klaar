@@ -97,10 +97,10 @@ impl FilterType {
 
 pub struct EqBandParams {
     pub enabled: AtomicBool,
-    pub filter_type: AtomicU8,  // FilterType discriminant
-    pub frequency: AtomicU32,   // Hz
-    pub gain: AtomicU32,        // dB
-    pub q: AtomicU32,           // Q factor
+    pub filter_type: AtomicU8, // FilterType discriminant
+    pub frequency: AtomicU32,  // Hz
+    pub gain: AtomicU32,       // dB
+    pub q: AtomicU32,          // Q factor
 }
 
 impl EqBandParams {
@@ -112,7 +112,13 @@ impl EqBandParams {
             gain: AtomicU32::new(0),
             q: AtomicU32::new(0),
         };
-        p.store(band.enabled, band.filter_type, band.frequency, band.gain, band.q);
+        p.store(
+            band.enabled,
+            band.filter_type,
+            band.frequency,
+            band.gain,
+            band.q,
+        );
         p
     }
 
@@ -161,11 +167,11 @@ impl EqBandParams {
 
 pub struct DspParams {
     // ── Per-effect bypass flags (written by UI, read by audio thread) ────────
-    pub bypass_gate:       AtomicBool,
-    pub bypass_eq:         AtomicBool,
-    pub bypass_deesser:    AtomicBool,
+    pub bypass_gate: AtomicBool,
+    pub bypass_eq: AtomicBool,
+    pub bypass_deesser: AtomicBool,
     pub bypass_compressor: AtomicBool,
-    pub bypass_limiter:    AtomicBool,
+    pub bypass_limiter: AtomicBool,
 
     // ── Noise Gate ──────────────────────────────────────────────────────────
     pub gate_threshold: AtomicU32,
@@ -177,10 +183,10 @@ pub struct DspParams {
     pub eq_bands: [EqBandParams; EQ_BAND_COUNT],
 
     // ── De-esser ────────────────────────────────────────────────────────────
-    pub deesser_frequency:  AtomicU32,
-    pub deesser_threshold:  AtomicU32,
-    pub deesser_ratio:      AtomicU32,
-    pub deesser_attack_ms:  AtomicU32,
+    pub deesser_frequency: AtomicU32,
+    pub deesser_threshold: AtomicU32,
+    pub deesser_ratio: AtomicU32,
+    pub deesser_attack_ms: AtomicU32,
     pub deesser_release_ms: AtomicU32,
 
     // ── Compressor ──────────────────────────────────────────────────────────
@@ -211,33 +217,35 @@ impl DspParams {
         }
         Self {
             // Bypass flags: all effects active by default
-            bypass_gate:       AtomicBool::new(false),
-            bypass_eq:         AtomicBool::new(false),
-            bypass_deesser:    AtomicBool::new(false),
+            bypass_gate: AtomicBool::new(false),
+            bypass_eq: AtomicBool::new(false),
+            bypass_deesser: AtomicBool::new(false),
             bypass_compressor: AtomicBool::new(false),
-            bypass_limiter:    AtomicBool::new(false),
+            bypass_limiter: AtomicBool::new(false),
 
             gate_threshold: init(Param::GateThreshold),
-            gate_attack:    init(Param::GateAttack),
-            gate_release:   init(Param::GateRelease),
-            gate_range:     init(Param::GateRange),
+            gate_attack: init(Param::GateAttack),
+            gate_release: init(Param::GateRelease),
+            gate_range: init(Param::GateRange),
 
-            eq_bands: std::array::from_fn(|i| EqBandParams::new(&EqBandData {
-                frequency: table::EQ_DEFAULT_FREQUENCIES[i],
-                ..EqBandData::default()
-            })),
+            eq_bands: std::array::from_fn(|i| {
+                EqBandParams::new(&EqBandData {
+                    frequency: table::EQ_DEFAULT_FREQUENCIES[i],
+                    ..EqBandData::default()
+                })
+            }),
 
-            deesser_frequency:  init(Param::DeEsserFrequency),
-            deesser_threshold:  init(Param::DeEsserThreshold),
-            deesser_ratio:      init(Param::DeEsserRatio),
-            deesser_attack_ms:  init(Param::DeEsserAttack),
+            deesser_frequency: init(Param::DeEsserFrequency),
+            deesser_threshold: init(Param::DeEsserThreshold),
+            deesser_ratio: init(Param::DeEsserRatio),
+            deesser_attack_ms: init(Param::DeEsserAttack),
             deesser_release_ms: init(Param::DeEsserRelease),
 
             comp_threshold: init(Param::CompThreshold),
-            comp_ratio:     init(Param::CompRatio),
-            comp_attack:    init(Param::CompAttack),
-            comp_release:   init(Param::CompRelease),
-            comp_makeup:    init(Param::CompMakeup),
+            comp_ratio: init(Param::CompRatio),
+            comp_attack: init(Param::CompAttack),
+            comp_release: init(Param::CompRelease),
+            comp_makeup: init(Param::CompMakeup),
 
             limiter_ceiling: init(Param::LimiterCeiling),
             limiter_release: init(Param::LimiterRelease),
@@ -284,48 +292,80 @@ impl DspParams {
     /// The atomic holding a scalar parameter.
     pub fn scalar(&self, p: Param) -> &AtomicU32 {
         match p {
-            Param::GateThreshold    => &self.gate_threshold,
-            Param::GateAttack       => &self.gate_attack,
-            Param::GateRelease      => &self.gate_release,
-            Param::GateRange        => &self.gate_range,
+            Param::GateThreshold => &self.gate_threshold,
+            Param::GateAttack => &self.gate_attack,
+            Param::GateRelease => &self.gate_release,
+            Param::GateRange => &self.gate_range,
             Param::DeEsserFrequency => &self.deesser_frequency,
             Param::DeEsserThreshold => &self.deesser_threshold,
-            Param::DeEsserRatio     => &self.deesser_ratio,
-            Param::DeEsserAttack    => &self.deesser_attack_ms,
-            Param::DeEsserRelease   => &self.deesser_release_ms,
-            Param::CompThreshold    => &self.comp_threshold,
-            Param::CompRatio        => &self.comp_ratio,
-            Param::CompAttack       => &self.comp_attack,
-            Param::CompRelease      => &self.comp_release,
-            Param::CompMakeup       => &self.comp_makeup,
-            Param::LimiterCeiling   => &self.limiter_ceiling,
-            Param::LimiterRelease   => &self.limiter_release,
+            Param::DeEsserRatio => &self.deesser_ratio,
+            Param::DeEsserAttack => &self.deesser_attack_ms,
+            Param::DeEsserRelease => &self.deesser_release_ms,
+            Param::CompThreshold => &self.comp_threshold,
+            Param::CompRatio => &self.comp_ratio,
+            Param::CompAttack => &self.comp_attack,
+            Param::CompRelease => &self.comp_release,
+            Param::CompMakeup => &self.comp_makeup,
+            Param::LimiterCeiling => &self.limiter_ceiling,
+            Param::LimiterRelease => &self.limiter_release,
         }
     }
 
     // Gate getters
-    pub fn gate_threshold(&self) -> f32 { Self::get_f32(&self.gate_threshold) }
-    pub fn gate_attack_ms(&self) -> f32 { Self::get_f32(&self.gate_attack) }
-    pub fn gate_release_ms(&self) -> f32 { Self::get_f32(&self.gate_release) }
-    pub fn gate_range_db(&self) -> f32 { Self::get_f32(&self.gate_range) }
+    pub fn gate_threshold(&self) -> f32 {
+        Self::get_f32(&self.gate_threshold)
+    }
+    pub fn gate_attack_ms(&self) -> f32 {
+        Self::get_f32(&self.gate_attack)
+    }
+    pub fn gate_release_ms(&self) -> f32 {
+        Self::get_f32(&self.gate_release)
+    }
+    pub fn gate_range_db(&self) -> f32 {
+        Self::get_f32(&self.gate_range)
+    }
 
     // De-esser getters
-    pub fn deesser_frequency(&self) -> f32 { Self::get_f32(&self.deesser_frequency) }
-    pub fn deesser_threshold(&self) -> f32 { Self::get_f32(&self.deesser_threshold) }
-    pub fn deesser_ratio(&self) -> f32 { Self::get_f32(&self.deesser_ratio) }
-    pub fn deesser_attack_ms(&self) -> f32 { Self::get_f32(&self.deesser_attack_ms) }
-    pub fn deesser_release_ms(&self) -> f32 { Self::get_f32(&self.deesser_release_ms) }
+    pub fn deesser_frequency(&self) -> f32 {
+        Self::get_f32(&self.deesser_frequency)
+    }
+    pub fn deesser_threshold(&self) -> f32 {
+        Self::get_f32(&self.deesser_threshold)
+    }
+    pub fn deesser_ratio(&self) -> f32 {
+        Self::get_f32(&self.deesser_ratio)
+    }
+    pub fn deesser_attack_ms(&self) -> f32 {
+        Self::get_f32(&self.deesser_attack_ms)
+    }
+    pub fn deesser_release_ms(&self) -> f32 {
+        Self::get_f32(&self.deesser_release_ms)
+    }
 
     // Compressor getters
-    pub fn comp_threshold(&self) -> f32 { Self::get_f32(&self.comp_threshold) }
-    pub fn comp_ratio(&self) -> f32 { Self::get_f32(&self.comp_ratio) }
-    pub fn comp_attack_ms(&self) -> f32 { Self::get_f32(&self.comp_attack) }
-    pub fn comp_release_ms(&self) -> f32 { Self::get_f32(&self.comp_release) }
-    pub fn comp_makeup_db(&self) -> f32 { Self::get_f32(&self.comp_makeup) }
+    pub fn comp_threshold(&self) -> f32 {
+        Self::get_f32(&self.comp_threshold)
+    }
+    pub fn comp_ratio(&self) -> f32 {
+        Self::get_f32(&self.comp_ratio)
+    }
+    pub fn comp_attack_ms(&self) -> f32 {
+        Self::get_f32(&self.comp_attack)
+    }
+    pub fn comp_release_ms(&self) -> f32 {
+        Self::get_f32(&self.comp_release)
+    }
+    pub fn comp_makeup_db(&self) -> f32 {
+        Self::get_f32(&self.comp_makeup)
+    }
 
     // Limiter getters
-    pub fn limiter_ceiling_db(&self) -> f32 { Self::get_f32(&self.limiter_ceiling) }
-    pub fn limiter_release_ms(&self) -> f32 { Self::get_f32(&self.limiter_release) }
+    pub fn limiter_ceiling_db(&self) -> f32 {
+        Self::get_f32(&self.limiter_ceiling)
+    }
+    pub fn limiter_release_ms(&self) -> f32 {
+        Self::get_f32(&self.limiter_release)
+    }
 
     // ── Batch parameter read/write (for profile save/load) ─────────────────
 
@@ -377,11 +417,15 @@ impl DspParams {
             );
         }
 
-        self.bypass_gate.store(params.noise_gate.bypassed, Ordering::Relaxed);
+        self.bypass_gate
+            .store(params.noise_gate.bypassed, Ordering::Relaxed);
         self.bypass_eq.store(params.eq.bypassed, Ordering::Relaxed);
-        self.bypass_deesser.store(params.de_esser.bypassed, Ordering::Relaxed);
-        self.bypass_compressor.store(params.compressor.bypassed, Ordering::Relaxed);
-        self.bypass_limiter.store(params.limiter.bypassed, Ordering::Relaxed);
+        self.bypass_deesser
+            .store(params.de_esser.bypassed, Ordering::Relaxed);
+        self.bypass_compressor
+            .store(params.compressor.bypassed, Ordering::Relaxed);
+        self.bypass_limiter
+            .store(params.limiter.bypassed, Ordering::Relaxed);
     }
 
     /// Load a profile's parameters and return what the engine now runs:
@@ -430,11 +474,21 @@ mod tests {
         }
         p.set_all_params(&low);
         for d in &SCALAR_PARAMS {
-            assert_eq!(DspParams::get_f32(p.scalar(d.param)), d.range.min, "{:?}", d.param);
+            assert_eq!(
+                DspParams::get_f32(p.scalar(d.param)),
+                d.range.min,
+                "{:?}",
+                d.param
+            );
         }
         p.set_all_params(&high);
         for d in &SCALAR_PARAMS {
-            assert_eq!(DspParams::get_f32(p.scalar(d.param)), d.range.max, "{:?}", d.param);
+            assert_eq!(
+                DspParams::get_f32(p.scalar(d.param)),
+                d.range.max,
+                "{:?}",
+                d.param
+            );
         }
     }
 
@@ -461,7 +515,9 @@ mod tests {
     fn filter_type_round_trips_through_its_atomic() {
         use FilterType::*;
         let band = EqBandParams::new(&EqBandData::default());
-        for ft in [Bell, HighPass, LowPass, HighShelf, LowShelf, BandPass, HighPass48, LowPass48] {
+        for ft in [
+            Bell, HighPass, LowPass, HighShelf, LowShelf, BandPass, HighPass48, LowPass48,
+        ] {
             band.set_filter_type(ft);
             assert_eq!(band.get_filter_type(), ft);
         }
@@ -474,7 +530,12 @@ mod tests {
     fn engine_defaults_come_from_the_table() {
         let p = DspParams::new();
         for d in &SCALAR_PARAMS {
-            assert_eq!(DspParams::get_f32(p.scalar(d.param)), d.range.default, "{:?}", d.param);
+            assert_eq!(
+                DspParams::get_f32(p.scalar(d.param)),
+                d.range.default,
+                "{:?}",
+                d.param
+            );
         }
         for (b, f) in p.eq_bands.iter().zip(table::EQ_DEFAULT_FREQUENCIES) {
             assert!(b.get_enabled());
@@ -537,14 +598,32 @@ mod tests {
             },
             eq: EqParams {
                 bands: vec![
-                    EqBandData { enabled: false, filter_type: FilterType::HighPass, frequency: 100.0, gain: 0.0, q: 0.7 },
-                    EqBandData { enabled: true,  filter_type: FilterType::Bell,     frequency: 250.0, gain: 3.0, q: 2.0 },
+                    EqBandData {
+                        enabled: false,
+                        filter_type: FilterType::HighPass,
+                        frequency: 100.0,
+                        gain: 0.0,
+                        q: 0.7,
+                    },
+                    EqBandData {
+                        enabled: true,
+                        filter_type: FilterType::Bell,
+                        frequency: 250.0,
+                        gain: 3.0,
+                        q: 2.0,
+                    },
                     EqBandData::default(),
                     EqBandData::default(),
                     EqBandData::default(),
                     EqBandData::default(),
                     EqBandData::default(),
-                    EqBandData { enabled: true,  filter_type: FilterType::LowPass,  frequency: 18000.0, gain: 0.0, q: 0.7 },
+                    EqBandData {
+                        enabled: true,
+                        filter_type: FilterType::LowPass,
+                        frequency: 18000.0,
+                        gain: 0.0,
+                        q: 0.7,
+                    },
                 ],
                 bypassed: true,
             },

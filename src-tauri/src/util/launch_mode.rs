@@ -18,7 +18,8 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
-    args.into_iter().any(|a| a.as_ref() == LAUNCHED_AT_LOGIN_FLAG)
+    args.into_iter()
+        .any(|a| a.as_ref() == LAUNCHED_AT_LOGIN_FLAG)
 }
 
 /// Inverse-form predicate that mirrors the cold-launch branching in

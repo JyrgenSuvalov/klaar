@@ -1,3 +1,6 @@
+use crate::dsp::biquad::{flush_denormal, sanitise};
+use crate::dsp::params::DspParams;
+use crate::dsp::units::{db_to_linear, linear_to_db, time_coeff};
 /// Brickwall limiter — no output sample may exceed the ceiling value.
 ///
 /// Algorithm:
@@ -14,9 +17,6 @@
 ///
 /// No look-ahead (would add latency).
 use std::sync::Arc;
-use crate::dsp::params::DspParams;
-use crate::dsp::biquad::{flush_denormal, sanitise};
-use crate::dsp::units::{db_to_linear, linear_to_db, time_coeff};
 
 pub struct Limiter {
     params: Arc<DspParams>,
@@ -45,7 +45,6 @@ impl Limiter {
     /// Process `buffer` in place at `sample_rate`. Real-time safe: no
     /// allocation, no locks, bounded time.
     pub fn process(&mut self, buffer: &mut [f32], sample_rate: f32) {
-
         // Read parameters once per buffer
         let ceiling_db = self.params.limiter_ceiling_db().min(0.0);
         let ceiling_linear = db_to_linear(ceiling_db);
@@ -99,7 +98,6 @@ impl Limiter {
 
         self.last_gain_reduction_db = max_gr_db_this_buf;
     }
-
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -143,7 +141,9 @@ mod tests {
         for (i, &s) in buf.iter().enumerate() {
             assert!(
                 s.abs() <= ceiling_linear + 1e-6,
-                "Sample {i} exceeds ceiling: {:.6} > {:.6}", s.abs(), ceiling_linear
+                "Sample {i} exceeds ceiling: {:.6} > {:.6}",
+                s.abs(),
+                ceiling_linear
             );
         }
     }
@@ -244,7 +244,8 @@ mod tests {
         assert!(
             lim.envelope.is_finite() && lim.gr_db.is_finite(),
             "Internal state must remain finite: env={}, gr_db={}",
-            lim.envelope, lim.gr_db
+            lim.envelope,
+            lim.gr_db
         );
     }
 
@@ -259,7 +260,8 @@ mod tests {
         assert!(
             lim.envelope.is_finite() && lim.gr_db.is_finite(),
             "Internal state must remain finite: env={}, gr_db={}",
-            lim.envelope, lim.gr_db
+            lim.envelope,
+            lim.gr_db
         );
     }
 
@@ -272,8 +274,7 @@ mod tests {
 
         let hot: Vec<f32> = (0..8192)
             .map(|i| {
-                ceiling_linear * 2.0
-                    * (2.0 * std::f32::consts::PI * 440.0 / SR * i as f32).sin()
+                ceiling_linear * 2.0 * (2.0 * std::f32::consts::PI * 440.0 / SR * i as f32).sin()
             })
             .collect();
         let mut buf = hot;
@@ -282,7 +283,9 @@ mod tests {
         for (i, &s) in buf.iter().enumerate() {
             assert!(
                 s.abs() <= ceiling_linear + 1e-5,
-                "Sample {i} exceeds ceiling: {:.6} > {:.6}", s.abs(), ceiling_linear
+                "Sample {i} exceeds ceiling: {:.6} > {:.6}",
+                s.abs(),
+                ceiling_linear
             );
         }
     }

@@ -87,9 +87,7 @@ pub unsafe fn get_property_data_size(
             (constants::SUPPORTED_SAMPLE_RATES.len()
                 * mem::size_of::<AudioStreamRangedDescription>()) as u32
         }
-        kAudioStreamPropertyPhysicalFormat => {
-            mem::size_of::<AudioStreamBasicDescription>() as u32
-        }
+        kAudioStreamPropertyPhysicalFormat => mem::size_of::<AudioStreamBasicDescription>() as u32,
         kAudioStreamPropertyAvailablePhysicalFormats => {
             (constants::SUPPORTED_SAMPLE_RATES.len()
                 * mem::size_of::<AudioStreamRangedDescription>()) as u32
@@ -201,8 +199,7 @@ pub unsafe fn get_property_data(
             if in_data_size < needed {
                 return kAudioHardwareBadPropertySizeError as OSStatus;
             }
-            *(out_data as *mut AudioStreamBasicDescription) =
-                make_asbd(DRIVER_STATE.sample_rate());
+            *(out_data as *mut AudioStreamBasicDescription) = make_asbd(DRIVER_STATE.sample_rate());
             *out_data_size = needed;
         }
 

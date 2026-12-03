@@ -1,24 +1,16 @@
+use core_foundation::string::{CFString, CFStringRef};
 /// CoreAudio device enumeration and UID resolution.
 ///
 /// Uses `coreaudio::audio_unit::macos_helpers` for device listing and scope checks,
 /// and raw CoreAudio property queries for UID and sample rate (not exposed by macos_helpers).
-use coreaudio::audio_unit::macos_helpers::{
-    get_audio_device_supports_scope, get_device_name,
-};
+use coreaudio::audio_unit::macos_helpers::{get_audio_device_supports_scope, get_device_name};
 use coreaudio::audio_unit::Scope;
 use coreaudio::sys::{
-    kAudioDevicePropertyDeviceUID,
-    kAudioDevicePropertyNominalSampleRate,
-    kAudioHardwarePropertyDevices,
-    kAudioObjectPropertyElementMain,
-    kAudioObjectPropertyScopeGlobal,
-    kAudioObjectSystemObject,
-    AudioDeviceID,
-    AudioObjectGetPropertyData,
-    AudioObjectGetPropertyDataSize,
-    AudioObjectPropertyAddress,
+    kAudioDevicePropertyDeviceUID, kAudioDevicePropertyNominalSampleRate,
+    kAudioHardwarePropertyDevices, kAudioObjectPropertyElementMain,
+    kAudioObjectPropertyScopeGlobal, kAudioObjectSystemObject, AudioDeviceID,
+    AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize, AudioObjectPropertyAddress,
 };
-use core_foundation::string::{CFString, CFStringRef};
 use serde::{Deserialize, Serialize};
 use std::mem;
 use std::ptr;
@@ -93,16 +85,13 @@ fn list_devices(scope: Scope) -> Result<Vec<AudioDevice>, String> {
 
     for id in all_ids {
         // Filter by scope using macos_helpers
-        let supports = get_audio_device_supports_scope(id, scope)
-            .unwrap_or(false);
+        let supports = get_audio_device_supports_scope(id, scope).unwrap_or(false);
         if !supports {
             continue;
         }
 
-        let name = get_device_name(id)
-            .unwrap_or_else(|_| format!("Device {id}"));
-        let uid = raw_get_device_uid(id)
-            .unwrap_or_else(|_| id.to_string());
+        let name = get_device_name(id).unwrap_or_else(|_| format!("Device {id}"));
+        let uid = raw_get_device_uid(id).unwrap_or_else(|_| id.to_string());
         let sample_rate = raw_get_sample_rate(id).unwrap_or(0.0);
 
         // Rough channel count (1 means mono capable; exact count is less important for UI)
@@ -239,10 +228,8 @@ fn raw_get_sample_rate(device_id: AudioDeviceID) -> Result<f64, String> {
 
 fn raw_get_channel_count(device_id: AudioDeviceID, scope: Scope) -> Result<u32, String> {
     use coreaudio::sys::{
-        kAudioDevicePropertyStreamConfiguration,
-        kAudioObjectPropertyScopeInput,
-        kAudioObjectPropertyScopeOutput,
-        AudioBufferList,
+        kAudioDevicePropertyStreamConfiguration, kAudioObjectPropertyScopeInput,
+        kAudioObjectPropertyScopeOutput, AudioBufferList,
     };
 
     let scope_const = match scope {
@@ -258,9 +245,8 @@ fn raw_get_channel_count(device_id: AudioDeviceID, scope: Scope) -> Result<u32, 
     };
 
     let mut data_size: u32 = 0;
-    let status = unsafe {
-        AudioObjectGetPropertyDataSize(device_id, &addr, 0, ptr::null(), &mut data_size)
-    };
+    let status =
+        unsafe { AudioObjectGetPropertyDataSize(device_id, &addr, 0, ptr::null(), &mut data_size) };
     if status != 0 || data_size == 0 {
         return Ok(0);
     }
@@ -288,9 +274,7 @@ fn raw_get_channel_count(device_id: AudioDeviceID, scope: Scope) -> Result<u32, 
         let offset = mem::offset_of!(AudioBufferList, mBuffers)
             + i * mem::size_of::<coreaudio::sys::AudioBuffer>();
         if offset + mem::size_of::<coreaudio::sys::AudioBuffer>() <= buf.len() {
-            let ab = unsafe {
-                &*(buf.as_ptr().add(offset) as *const coreaudio::sys::AudioBuffer)
-            };
+            let ab = unsafe { &*(buf.as_ptr().add(offset) as *const coreaudio::sys::AudioBuffer) };
             total += ab.mNumberChannels;
         }
     }

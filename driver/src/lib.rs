@@ -6,9 +6,9 @@ mod device;
 mod plugin;
 pub mod ring_buffer;
 mod stream;
-pub mod timing;
 #[cfg(test)]
 mod tests;
+pub mod timing;
 mod types;
 
 use std::cell::UnsafeCell;
@@ -185,8 +185,8 @@ impl DriverState {
         // Capacity is now expressed in *frames* (matching CoreAudio's
         // `mSampleTime` semantic and the positional RingBuffer API). Total
         // allocation is unchanged: `capacity_frames × CHANNEL_COUNT` f32s.
-        let capacity_frames = constants::RING_BUFFER_CAPACITY_MULTIPLIER
-            * constants::ZERO_TIMESTAMP_PERIOD as usize;
+        let capacity_frames =
+            constants::RING_BUFFER_CAPACITY_MULTIPLIER * constants::ZERO_TIMESTAMP_PERIOD as usize;
         let rb = ring_buffer::RingBuffer::new(capacity_frames);
         (*self.ring_buffer.get()) = Some(rb);
 
@@ -381,9 +381,10 @@ unsafe extern "C" fn driver_Initialize(
     host: AudioServerPlugInHostRef,
 ) -> OSStatus {
     driver_log!("=== driver_Initialize called ===");
-    DRIVER_STATE
-        .host
-        .store(host as *mut AudioServerPlugInHostInterface, Ordering::Release);
+    DRIVER_STATE.host.store(
+        host as *mut AudioServerPlugInHostInterface,
+        Ordering::Release,
+    );
 
     // Initialize ring buffer and virtual clock exactly once
     DRIVER_STATE.init_once.call_once(|| {
@@ -558,7 +559,10 @@ unsafe extern "C" fn driver_HasProperty(
         _ => 0,
     };
 
-    driver_log!("HasProperty: obj={object_id} sel={:#010x} => {result}", addr.mSelector);
+    driver_log!(
+        "HasProperty: obj={object_id} sel={:#010x} => {result}",
+        addr.mSelector
+    );
 
     result
 }
@@ -668,9 +672,7 @@ unsafe extern "C" fn driver_SetPropertyData(
     let addr = &*address;
 
     match object_id {
-        constants::DEVICE_OBJECT_ID => {
-            device::set_property_data(addr, in_data_size, in_data)
-        }
+        constants::DEVICE_OBJECT_ID => device::set_property_data(addr, in_data_size, in_data),
         constants::PLUGIN_OBJECT_ID
         | constants::INPUT_STREAM_OBJECT_ID
         | constants::OUTPUT_STREAM_OBJECT_ID => {

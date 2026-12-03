@@ -32,14 +32,9 @@
 //! `Signal`) stopped and joined, so no callback can see a freed `Signal`.
 
 use coreaudio::sys::{
-    kAudioDevicePropertyNominalSampleRate,
-    kAudioObjectPropertyElementMain,
-    kAudioObjectPropertyScopeGlobal,
-    AudioObjectAddPropertyListener,
-    AudioObjectID,
-    AudioObjectPropertyAddress,
-    AudioObjectRemovePropertyListener,
-    OSStatus,
+    kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyElementMain,
+    kAudioObjectPropertyScopeGlobal, AudioObjectAddPropertyListener, AudioObjectID,
+    AudioObjectPropertyAddress, AudioObjectRemovePropertyListener, OSStatus,
 };
 use std::collections::HashSet;
 use std::ffi::c_void;
@@ -204,10 +199,8 @@ impl DeviceFormatListener {
         let new_set: HashSet<AudioObjectID> = devices.iter().copied().collect();
         let mut current = self.registered.lock().expect("registered lock poisoned");
 
-        let to_add: Vec<AudioObjectID> =
-            new_set.difference(&current).copied().collect();
-        let to_remove: Vec<AudioObjectID> =
-            current.difference(&new_set).copied().collect();
+        let to_add: Vec<AudioObjectID> = new_set.difference(&current).copied().collect();
+        let to_remove: Vec<AudioObjectID> = current.difference(&new_set).copied().collect();
 
         let client_data = self.client_data();
 
@@ -436,12 +429,9 @@ mod tests {
             0
         }
 
-        let listener = DeviceFormatListener::new_for_test(
-            || {},
-            counting_register,
-            counting_unregister,
-        )
-        .expect("listener");
+        let listener =
+            DeviceFormatListener::new_for_test(|| {}, counting_register, counting_unregister)
+                .expect("listener");
 
         // Initial sync — three devices added.
         listener.sync(&[1, 2, 3]);
@@ -471,12 +461,8 @@ mod tests {
             -1 // any non-zero
         }
 
-        let listener = DeviceFormatListener::new_for_test(
-            || {},
-            failing_register,
-            noop_unregister,
-        )
-        .expect("listener");
+        let listener = DeviceFormatListener::new_for_test(|| {}, failing_register, noop_unregister)
+            .expect("listener");
 
         listener.sync(&[1, 2]);
         assert_eq!(

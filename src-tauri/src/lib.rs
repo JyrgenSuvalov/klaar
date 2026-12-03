@@ -33,17 +33,15 @@ use commands::mute::{get_hotkey_warning, get_mute_state, toggle_mute};
 use commands::system::{
     collect_coreaudio_diagnostics, get_app_version, get_microphone_authorization_status,
     get_min_driver_version, get_reboot_pending, mark_reboot_pending,
-    open_privacy_microphone_settings, read_onboarding_state, report_frontend_error,
-    request_reboot, seed_reboot_pending_from_disk, write_onboarding_state,
+    open_privacy_microphone_settings, read_onboarding_state, report_frontend_error, request_reboot,
+    seed_reboot_pending_from_disk, write_onboarding_state,
 };
-use update_check::{check_for_app_update, get_update_status};
 use commands::{
-    delete_profile, delete_recording, get_meters,
-    get_settings, get_spectrum, list_input_devices, list_output_devices, list_profiles,
-    load_profile, play_recording, poll_playback, restore_session, save_profile, set_auto_launch, set_bypass,
-    set_eq_band, set_input_device, set_param,
-    set_processing_enabled, start_recording, stop_playback,
-    stop_recording, update_profile, EngineHandle, RunSnapshot, StopReason,
+    delete_profile, delete_recording, get_meters, get_settings, get_spectrum, list_input_devices,
+    list_output_devices, list_profiles, load_profile, play_recording, poll_playback,
+    restore_session, save_profile, set_auto_launch, set_bypass, set_eq_band, set_input_device,
+    set_param, set_processing_enabled, start_recording, stop_playback, stop_recording,
+    update_profile, EngineHandle, RunSnapshot, StopReason,
 };
 use dsp::DspParams;
 use engine_state::AudioEngineState;
@@ -51,6 +49,7 @@ use profile_manager::ProfileManager;
 use recording_manager::RecordingManager;
 use settings_manager::SettingsManager;
 use tray::init_tray;
+use update_check::{check_for_app_update, get_update_status};
 use util::launch_mode::should_show_on_cold_launch;
 use window_show::{attach_window_handlers, show_main_window};
 
@@ -138,7 +137,11 @@ fn check_selected_sample_rate_drift(app_handle: &tauri::AppHandle) {
         .collect();
 
     if sample_rate_drifted(run.sample_rate, &rates) {
-        engine_handle.stop(app_handle, Some(run.generation), StopReason::SampleRateChanged);
+        engine_handle.stop(
+            app_handle,
+            Some(run.generation),
+            StopReason::SampleRateChanged,
+        );
     }
 }
 
@@ -611,13 +614,22 @@ mod tests {
 
     #[test]
     fn matching_rates_are_not_drift() {
-        assert!(!sample_rate_drifted(48_000, &[("in", Ok(48_000.0)), ("out", Ok(47_999.6))]));
+        assert!(!sample_rate_drifted(
+            48_000,
+            &[("in", Ok(48_000.0)), ("out", Ok(47_999.6))]
+        ));
     }
 
     #[test]
     fn any_mismatching_rate_is_drift() {
-        assert!(sample_rate_drifted(48_000, &[("in", Ok(44_100.0)), ("out", Ok(48_000.0))]));
-        assert!(sample_rate_drifted(48_000, &[("in", Ok(48_000.0)), ("out", Ok(96_000.0))]));
+        assert!(sample_rate_drifted(
+            48_000,
+            &[("in", Ok(44_100.0)), ("out", Ok(48_000.0))]
+        ));
+        assert!(sample_rate_drifted(
+            48_000,
+            &[("in", Ok(48_000.0)), ("out", Ok(96_000.0))]
+        ));
     }
 
     #[test]

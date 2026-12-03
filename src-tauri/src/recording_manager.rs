@@ -379,11 +379,7 @@ impl RecordingManager {
     /// ended: the clip played out, the engine stopped (or never ran) so
     /// nothing is rendering it, or the headphones stopped taking audio and
     /// the clip overran its length by more than [`PLAYBACK_GRACE`].
-    pub fn poll_playback(
-        &mut self,
-        engine_state: &AudioEngineState,
-        engine_running: bool,
-    ) -> bool {
+    pub fn poll_playback(&mut self, engine_state: &AudioEngineState, engine_running: bool) -> bool {
         let Some(active) = &self.playback else {
             return false;
         };
@@ -399,8 +395,7 @@ impl RecordingManager {
     pub fn delete_recording(&self, recording_id: &str) -> Result<(), String> {
         let wav_path = self.recordings_dir.join(format!("{recording_id}.wav"));
         if wav_path.exists() {
-            fs::remove_file(&wav_path)
-                .map_err(|e| format!("Failed to delete recording: {e}"))?;
+            fs::remove_file(&wav_path).map_err(|e| format!("Failed to delete recording: {e}"))?;
             log::info!("Recording deleted: {recording_id}");
         }
         Ok(())
@@ -409,8 +404,7 @@ impl RecordingManager {
     /// Delete recordings older than 24 hours. Called on app launch.
     pub fn cleanup_old_recordings(&self) -> Result<u32, String> {
         let mut deleted = 0u32;
-        let cutoff = std::time::SystemTime::now()
-            - std::time::Duration::from_secs(24 * 60 * 60);
+        let cutoff = std::time::SystemTime::now() - std::time::Duration::from_secs(24 * 60 * 60);
 
         let entries = fs::read_dir(&self.recordings_dir)
             .map_err(|e| format!("Failed to read recordings dir: {e}"))?;
@@ -463,7 +457,9 @@ fn open_headphone_unit(
     let stream_format = StreamFormat {
         sample_rate: sample_rate as f64,
         sample_format: SampleFormat::F32,
-        flags: LinearPcmFlags::IS_FLOAT | LinearPcmFlags::IS_PACKED | LinearPcmFlags::IS_NON_INTERLEAVED,
+        flags: LinearPcmFlags::IS_FLOAT
+            | LinearPcmFlags::IS_PACKED
+            | LinearPcmFlags::IS_NON_INTERLEAVED,
         channels: 1,
     };
 
@@ -604,7 +600,9 @@ mod tests {
         let id = record(&mut mgr, &state, &[0.5; 50]);
         state.set_sample_rate(48_000);
 
-        let err = mgr.play_recording(&id, "no-such-device-uid", &state).unwrap_err();
+        let err = mgr
+            .play_recording(&id, "no-such-device-uid", &state)
+            .unwrap_err();
         assert!(err.contains("Sample rate mismatch"), "{err}");
         assert!(!state.is_playback_set());
     }
@@ -619,11 +617,19 @@ mod tests {
         assert_eq!(pb.next_block(&mut block, true), ClipBlock::Played);
         assert_eq!(block, [1.0, 2.0, 3.0]);
         assert_eq!(pb.next_block(&mut block, true), ClipBlock::Played);
-        assert_eq!(block, [4.0, 5.0, 0.0], "short final block is padded with silence");
+        assert_eq!(
+            block,
+            [4.0, 5.0, 0.0],
+            "short final block is padded with silence"
+        );
         assert!(!pb.is_finished(), "end not yet observed");
 
         block = [9.0; 3];
-        assert_eq!(pb.next_block(&mut block, true), ClipBlock::Exhausted, "no looping");
+        assert_eq!(
+            pb.next_block(&mut block, true),
+            ClipBlock::Exhausted,
+            "no looping"
+        );
         assert_eq!(block, [9.0; 3], "exhausted clip leaves the buffer alone");
         assert!(pb.is_finished());
     }
@@ -662,7 +668,11 @@ mod tests {
         assert_eq!(block, [9.0; 64], "waiting leaves the block alone");
 
         pb.monitor().push(&[0.0; MONITOR_RING_CAPACITY - 63]);
-        assert_eq!(pb.next_block(&mut block, true), ClipBlock::Waiting, "63 free < 64");
+        assert_eq!(
+            pb.next_block(&mut block, true),
+            ClipBlock::Waiting,
+            "63 free < 64"
+        );
 
         let mut sink = [0.0f32; 1];
         pb.monitor().pop(&mut sink);
@@ -676,7 +686,10 @@ mod tests {
         let mut block = vec![9.0f32; MONITOR_RING_CAPACITY + 100];
 
         assert_eq!(pb.next_block(&mut block, true), ClipBlock::Played);
-        assert_eq!(&block[..MONITOR_RING_CAPACITY], &clip[..MONITOR_RING_CAPACITY]);
+        assert_eq!(
+            &block[..MONITOR_RING_CAPACITY],
+            &clip[..MONITOR_RING_CAPACITY]
+        );
         assert!(block[MONITOR_RING_CAPACITY..].iter().all(|&s| s == 0.0));
         assert_eq!(pb.monitor().push(&block), MONITOR_RING_CAPACITY);
 
@@ -753,7 +766,11 @@ mod tests {
             "still within the grace period"
         );
         assert!(
-            playback_over(&pb, true, Duration::from_secs(1) + PLAYBACK_GRACE + Duration::from_millis(1)),
+            playback_over(
+                &pb,
+                true,
+                Duration::from_secs(1) + PLAYBACK_GRACE + Duration::from_millis(1)
+            ),
             "headphones stalled: give up after length + grace"
         );
 

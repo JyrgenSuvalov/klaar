@@ -1,3 +1,6 @@
+use crate::dsp::biquad::sanitise;
+use crate::dsp::params::DspParams;
+use crate::dsp::units::{db_to_linear, linear_to_db, time_coeff};
 /// Noise Gate processor.
 ///
 /// Algorithm:
@@ -8,9 +11,6 @@
 ///
 /// All operations are per-sample. No allocation on the audio thread.
 use std::sync::Arc;
-use crate::dsp::params::DspParams;
-use crate::dsp::units::{db_to_linear, linear_to_db, time_coeff};
-use crate::dsp::biquad::sanitise;
 
 pub struct NoiseGate {
     params: Arc<DspParams>,
@@ -39,7 +39,6 @@ impl NoiseGate {
     /// Process `buffer` in place at `sample_rate`. Real-time safe: no
     /// allocation, no locks, bounded time.
     pub fn process(&mut self, buffer: &mut [f32], sample_rate: f32) {
-
         // Read parameters once per buffer (atomic load, not per-sample)
         let threshold_db = self.params.gate_threshold();
         let attack_coeff = time_coeff(self.params.gate_attack_ms(), sample_rate);
@@ -81,7 +80,8 @@ impl NoiseGate {
                 self.gain = gain_attack_coeff * self.gain + (1.0 - gain_attack_coeff) * target_gain;
             } else {
                 // Closing: use release coefficient
-                self.gain = gain_release_coeff * self.gain + (1.0 - gain_release_coeff) * target_gain;
+                self.gain =
+                    gain_release_coeff * self.gain + (1.0 - gain_release_coeff) * target_gain;
             }
 
             min_gain = min_gain.min(self.gain);
@@ -95,7 +95,6 @@ impl NoiseGate {
             0.0
         };
     }
-
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -148,7 +147,10 @@ mod tests {
 
         let out_rms = rms(&buf);
         // Expect close to unity (0 dBFS)
-        assert!(out_rms > 0.99, "Above threshold: expected ~1.0, got {out_rms}");
+        assert!(
+            out_rms > 0.99,
+            "Above threshold: expected ~1.0, got {out_rms}"
+        );
     }
 
     #[test]
@@ -216,7 +218,10 @@ mod tests {
         // With 100 ms attack, after only ~5.3 ms the gate should still be well below unity.
         // First 16 samples should be below full amplitude (gate is still opening).
         let first_rms = rms(&buf[..16]);
-        assert!(first_rms < signal * 0.99, "Attack should not be instant: first_rms={first_rms:.4}");
+        assert!(
+            first_rms < signal * 0.99,
+            "Attack should not be instant: first_rms={first_rms:.4}"
+        );
     }
 
     #[test]

@@ -590,8 +590,7 @@ mod tests {
                 let freq = 440.0 + (round as f32 * 50.0);
                 let mut samples = [0.0f32; 256];
                 for (n, s) in samples.iter_mut().enumerate() {
-                    *s = (2.0 * std::f32::consts::PI * freq * n as f32 / SAMPLE_RATE as f32)
-                        .sin();
+                    *s = (2.0 * std::f32::consts::PI * freq * n as f32 / SAMPLE_RATE as f32).sin();
                 }
                 writer.push_samples(&samples);
                 // Signal: "I've written, you may read"
@@ -632,7 +631,9 @@ mod tests {
                 reader.get_spectrum();
             }
             let spectrum = reader.get_spectrum();
-            assert!(spectrum.iter().all(|db| (DB_FLOOR..=DB_CEILING).contains(db)));
+            assert!(spectrum
+                .iter()
+                .all(|db| (DB_FLOOR..=DB_CEILING).contains(db)));
             spectrum
                 .iter()
                 .enumerate()

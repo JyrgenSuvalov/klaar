@@ -1,3 +1,5 @@
+use crate::dsp::param_table::{self, Param};
+use crate::dsp::params::FilterType;
 /// Profile management — CRUD operations for named presets.
 ///
 /// Each profile is a JSON file in `~/Library/Application Support/eu.jyrkki.Klaar/profiles/`.
@@ -5,8 +7,6 @@
 /// compressor, limiter) plus bypass states.
 use serde::{Deserialize, Serialize};
 use std::fs;
-use crate::dsp::param_table::{self, Param};
-use crate::dsp::params::FilterType;
 use std::path::PathBuf;
 use uuid::Uuid;
 
@@ -79,7 +79,10 @@ impl Default for EqParams {
         Self {
             bands: param_table::EQ_DEFAULT_FREQUENCIES
                 .iter()
-                .map(|&frequency| EqBandData { frequency, ..EqBandData::default() })
+                .map(|&frequency| EqBandData {
+                    frequency,
+                    ..EqBandData::default()
+                })
                 .collect(),
             bypassed: false,
         }
@@ -187,7 +190,9 @@ pub struct Profile {
     pub limiter: LimiterParams,
 }
 
-fn default_version() -> u32 { 1 }
+fn default_version() -> u32 {
+    1
+}
 
 /// Current profile schema version. Bumped to 2 by change
 /// `improve-deesser-tweaking` (de-esser parameter rework: replaced
@@ -393,7 +398,9 @@ impl ProfileManager {
             return Err("Profile name cannot be empty".to_string());
         }
         if name.len() > MAX_NAME_LEN {
-            return Err(format!("Profile name must be {MAX_NAME_LEN} characters or fewer"));
+            return Err(format!(
+                "Profile name must be {MAX_NAME_LEN} characters or fewer"
+            ));
         }
 
         // Reject duplicate names — two profiles with the same name would be
@@ -428,8 +435,7 @@ impl ProfileManager {
     /// next explicit `update_profile`/`save_profile` will write the v2 form.
     pub fn load(&self, id: &str) -> Result<Profile, String> {
         let path = self.profiles_dir.join(format!("{id}.json"));
-        let contents = fs::read_to_string(&path)
-            .map_err(|_| format!("Profile not found: {id}"))?;
+        let contents = fs::read_to_string(&path).map_err(|_| format!("Profile not found: {id}"))?;
         let mut profile: Profile = serde_json::from_str(&contents)
             .map_err(|e| format!("Failed to parse profile {id}: {e}"))?;
 
@@ -461,8 +467,7 @@ impl ProfileManager {
         if !path.exists() {
             return Err(format!("Profile not found: {id}"));
         }
-        fs::remove_file(&path)
-            .map_err(|e| format!("Failed to delete profile {id}: {e}"))
+        fs::remove_file(&path).map_err(|e| format!("Failed to delete profile {id}: {e}"))
     }
 
     /// Create a default profile if no profiles exist.
@@ -495,8 +500,7 @@ impl ProfileManager {
         let path = self.profiles_dir.join(format!("{}.json", profile.id));
         let json = serde_json::to_string_pretty(profile)
             .map_err(|e| format!("Failed to serialize profile: {e}"))?;
-        fs::write(&path, json)
-            .map_err(|e| format!("Failed to write profile file: {e}"))
+        fs::write(&path, json).map_err(|e| format!("Failed to write profile file: {e}"))
     }
 }
 
@@ -706,7 +710,9 @@ mod tests {
     #[test]
     fn unknown_filter_type_loads_as_bell() {
         for name in ["bandStop", "bandPass", "unknown", "HighPass", ""] {
-            let json = format!(r#"{{ "enabled": true, "filterType": "{name}", "frequency": 1000.0, "gain": 0.0, "q": 1.0 }}"#);
+            let json = format!(
+                r#"{{ "enabled": true, "filterType": "{name}", "frequency": 1000.0, "gain": 0.0, "q": 1.0 }}"#
+            );
             let band: EqBandData = serde_json::from_str(&json).unwrap();
             assert_eq!(band.filter_type, FilterType::Bell, "{name}");
         }
@@ -852,32 +858,73 @@ mod tests {
         assert_eq!(p.version, 2);
         assert_eq!(
             p.noise_gate,
-            NoiseGateParams { threshold: -45.0, attack: 2.0, release: 150.0, range: -30.0, bypassed: false }
+            NoiseGateParams {
+                threshold: -45.0,
+                attack: 2.0,
+                release: 150.0,
+                range: -30.0,
+                bypassed: false
+            }
         );
         assert!(p.eq.bypassed);
         assert_eq!(p.eq.bands.len(), 8);
         assert_eq!(
             p.eq.bands[0],
-            EqBandData { enabled: true, filter_type: FilterType::HighPass48, frequency: 90.0, gain: 0.0, q: 0.707 }
+            EqBandData {
+                enabled: true,
+                filter_type: FilterType::HighPass48,
+                frequency: 90.0,
+                gain: 0.0,
+                q: 0.707
+            }
         );
         assert_eq!(
             p.eq.bands[1],
-            EqBandData { enabled: false, filter_type: FilterType::LowShelf, frequency: 200.0, gain: -3.0, q: 1.0 }
+            EqBandData {
+                enabled: false,
+                filter_type: FilterType::LowShelf,
+                frequency: 200.0,
+                gain: -3.0,
+                q: 1.0
+            }
         );
         assert_eq!(
             p.de_esser,
-            DeEsserParams { frequency: 7000.0, threshold: -25.0, ratio: 5.0, attack_ms: 0.5, release_ms: 80.0, bypassed: false }
+            DeEsserParams {
+                frequency: 7000.0,
+                threshold: -25.0,
+                ratio: 5.0,
+                attack_ms: 0.5,
+                release_ms: 80.0,
+                bypassed: false
+            }
         );
         assert_eq!(
             p.compressor,
-            CompressorParams { threshold: -20.0, ratio: 3.0, attack: 8.0, release: 120.0, makeup_gain: 4.0, bypassed: false }
+            CompressorParams {
+                threshold: -20.0,
+                ratio: 3.0,
+                attack: 8.0,
+                release: 120.0,
+                makeup_gain: 4.0,
+                bypassed: false
+            }
         );
-        assert_eq!(p.limiter, LimiterParams { ceiling: -1.5, release: 40.0, bypassed: false });
+        assert_eq!(
+            p.limiter,
+            LimiterParams {
+                ceiling: -1.5,
+                release: 40.0,
+                bypassed: false
+            }
+        );
 
         // Writing it back keeps the on-disk field names.
         mgr.update("on-disk", p.dsp_params()).unwrap();
-        let written: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(dir.path().join("profiles").join("on-disk.json")).unwrap()).unwrap();
+        let written: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(dir.path().join("profiles").join("on-disk.json")).unwrap(),
+        )
+        .unwrap();
         assert_eq!(written["deEsser"]["attackMs"], 0.5);
         assert_eq!(written["compressor"]["makeupGain"], 4.0);
         assert_eq!(written["eq"]["bands"][0]["filterType"], "highPass48");
@@ -892,7 +939,13 @@ mod tests {
         assert_eq!(p.de_esser.frequency, 7000.0);
         assert_eq!(p.de_esser.threshold, -20.0);
         assert_eq!(p.de_esser.ratio, 4.0);
-        assert_eq!(p.eq.bands, vec![EqBandData { gain: 3.0, ..EqBandData::default() }]);
+        assert_eq!(
+            p.eq.bands,
+            vec![EqBandData {
+                gain: 3.0,
+                ..EqBandData::default()
+            }]
+        );
         assert_eq!(p.eq.bands[0].frequency, 1000.0);
         assert_eq!(p.limiter, LimiterParams::default());
     }
@@ -911,17 +964,53 @@ mod tests {
     #[test]
     fn starter_profile_is_the_bypassed_voice_chain() {
         let s = starter_params();
-        assert_eq!(s.noise_gate, NoiseGateParams { threshold: -40.0, attack: 5.0, release: 50.0, range: -60.0, bypassed: true });
-        assert_eq!(s.eq, EqParams { bypassed: true, ..EqParams::default() });
+        assert_eq!(
+            s.noise_gate,
+            NoiseGateParams {
+                threshold: -40.0,
+                attack: 5.0,
+                release: 50.0,
+                range: -60.0,
+                bypassed: true
+            }
+        );
+        assert_eq!(
+            s.eq,
+            EqParams {
+                bypassed: true,
+                ..EqParams::default()
+            }
+        );
         assert_eq!(
             s.de_esser,
-            DeEsserParams { frequency: 6000.0, threshold: -20.0, ratio: 4.0, attack_ms: 1.0, release_ms: 50.0, bypassed: true }
+            DeEsserParams {
+                frequency: 6000.0,
+                threshold: -20.0,
+                ratio: 4.0,
+                attack_ms: 1.0,
+                release_ms: 50.0,
+                bypassed: true
+            }
         );
         assert_eq!(
             s.compressor,
-            CompressorParams { threshold: -18.0, ratio: 3.0, attack: 10.0, release: 100.0, makeup_gain: 0.0, bypassed: true }
+            CompressorParams {
+                threshold: -18.0,
+                ratio: 3.0,
+                attack: 10.0,
+                release: 100.0,
+                makeup_gain: 0.0,
+                bypassed: true
+            }
         );
-        assert_eq!(s.limiter, LimiterParams { ceiling: -1.0, release: 50.0, bypassed: false });
+        assert_eq!(
+            s.limiter,
+            LimiterParams {
+                ceiling: -1.0,
+                release: 50.0,
+                bypassed: false
+            }
+        );
     }
 
     /// The profile names of every filter type a band can hold.
@@ -938,13 +1027,19 @@ mod tests {
             (LowPass48, "lowPass48"),
         ];
         for (filter_type, name) in names {
-            let band = EqBandData { filter_type, ..Default::default() };
+            let band = EqBandData {
+                filter_type,
+                ..Default::default()
+            };
             let json = serde_json::to_value(&band).unwrap();
             assert_eq!(json["filterType"], name);
             let restored: EqBandData = serde_json::from_value(json).unwrap();
             assert_eq!(restored.filter_type, filter_type);
         }
-        assert!(serde_json::to_string(&BandPass).is_err(), "internal type has no profile name");
+        assert!(
+            serde_json::to_string(&BandPass).is_err(),
+            "internal type has no profile name"
+        );
     }
 
     /// A profile file as the app writes it reads back and writes out

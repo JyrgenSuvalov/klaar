@@ -113,8 +113,7 @@ impl VirtualClock {
     pub fn get_zero_timestamp(&self, period: u32) -> (f64, u64, u64) {
         let anchor = self.anchor_host_time.load(Ordering::Acquire);
         let seed = self.seed.load(Ordering::Acquire);
-        let ticks_per_frame =
-            f64::from_bits(self.ticks_per_frame_bits.load(Ordering::Acquire));
+        let ticks_per_frame = f64::from_bits(self.ticks_per_frame_bits.load(Ordering::Acquire));
         let now = Self::now();
 
         if anchor == 0 || now < anchor || ticks_per_frame <= 0.0 {

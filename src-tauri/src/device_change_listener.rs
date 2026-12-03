@@ -11,15 +11,9 @@
 /// notification thread means they cannot stall other CoreAudio clients or
 /// deadlock against a main thread that is waiting on CoreAudio.
 use coreaudio::sys::{
-    kAudioHardwarePropertyDevices,
-    kAudioObjectPropertyElementMain,
-    kAudioObjectPropertyScopeGlobal,
-    kAudioObjectSystemObject,
-    AudioObjectAddPropertyListener,
-    AudioObjectID,
-    AudioObjectPropertyAddress,
-    AudioObjectRemovePropertyListener,
-    OSStatus,
+    kAudioHardwarePropertyDevices, kAudioObjectPropertyElementMain,
+    kAudioObjectPropertyScopeGlobal, kAudioObjectSystemObject, AudioObjectAddPropertyListener,
+    AudioObjectID, AudioObjectPropertyAddress, AudioObjectRemovePropertyListener, OSStatus,
 };
 use std::ffi::c_void;
 use std::sync::Arc;

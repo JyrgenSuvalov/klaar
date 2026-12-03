@@ -128,7 +128,7 @@ impl Coeffs {
             // logic lives in ParametricEq, not here. Coeffs::compute is only
             // called for individual biquad stages.
             FilterType::HighPass48 => Self::compute(FilterType::HighPass, freq, gain_db, q, sr),
-            FilterType::LowPass48  => Self::compute(FilterType::LowPass, freq, gain_db, q, sr),
+            FilterType::LowPass48 => Self::compute(FilterType::LowPass, freq, gain_db, q, sr),
         }
     }
 
@@ -251,7 +251,11 @@ impl Default for BiquadFilter {
 /// Clamp NaN/Inf to 0.0 — must run on all audio-thread inputs.
 #[inline(always)]
 pub fn sanitise(x: f32) -> f32 {
-    if x.is_finite() { x } else { 0.0 }
+    if x.is_finite() {
+        x
+    } else {
+        0.0
+    }
 }
 
 /// Flush denormals: values with magnitude below 1e-15 → 0.
@@ -292,7 +296,13 @@ mod tests {
     }
 
     /// Process a buffer of samples through a biquad configured with the given params.
-    fn process_through(filter_type: FilterType, freq: f32, gain_db: f32, q: f32, signal: &[f32]) -> Vec<f32> {
+    fn process_through(
+        filter_type: FilterType,
+        freq: f32,
+        gain_db: f32,
+        q: f32,
+        signal: &[f32],
+    ) -> Vec<f32> {
         let mut f = BiquadFilter::new();
         f.update(filter_type, freq, gain_db, q, SR);
         let mut buf = signal.to_vec();
@@ -351,7 +361,10 @@ mod tests {
         let out_low = process_through(FilterType::HighPass, 1000.0, 0.0, 0.707, &low_sig);
         let gain_db = to_db(rms(&out_low[1024..]) / rms(&low_sig[1024..]));
         // 100 Hz is a decade below 1 kHz cutoff: expect ~-40 dB attenuation for 2nd order
-        assert!(gain_db < -20.0, "HP should attenuate 100 Hz heavily: got {gain_db:.1} dB");
+        assert!(
+            gain_db < -20.0,
+            "HP should attenuate 100 Hz heavily: got {gain_db:.1} dB"
+        );
     }
 
     #[test]
@@ -360,7 +373,10 @@ mod tests {
         let high_sig = sine_wave(8000.0, SR, 8192);
         let out_high = process_through(FilterType::HighPass, 200.0, 0.0, 0.707, &high_sig);
         let gain_db = to_db(rms(&out_high[512..]) / rms(&high_sig[512..]));
-        assert!(gain_db > -1.0, "HP should pass 8 kHz near unity: got {gain_db:.2} dB");
+        assert!(
+            gain_db > -1.0,
+            "HP should pass 8 kHz near unity: got {gain_db:.2} dB"
+        );
     }
 
     #[test]
@@ -369,7 +385,10 @@ mod tests {
         let high_sig = sine_wave(10000.0, SR, 8192);
         let out_high = process_through(FilterType::LowPass, 1000.0, 0.0, 0.707, &high_sig);
         let gain_db = to_db(rms(&out_high[1024..]) / rms(&high_sig[1024..]));
-        assert!(gain_db < -20.0, "LP should attenuate 10 kHz: got {gain_db:.1} dB");
+        assert!(
+            gain_db < -20.0,
+            "LP should attenuate 10 kHz: got {gain_db:.1} dB"
+        );
     }
 
     #[test]
@@ -378,7 +397,10 @@ mod tests {
         let low_sig = sine_wave(100.0, SR, 8192);
         let out_low = process_through(FilterType::LowPass, 8000.0, 0.0, 0.707, &low_sig);
         let gain_db = to_db(rms(&out_low[512..]) / rms(&low_sig[512..]));
-        assert!(gain_db > -1.0, "LP should pass 100 Hz near unity: got {gain_db:.2} dB");
+        assert!(
+            gain_db > -1.0,
+            "LP should pass 100 Hz near unity: got {gain_db:.2} dB"
+        );
     }
 
     #[test]
@@ -419,7 +441,10 @@ mod tests {
         let sig = sine_wave(16000.0, SR, 8192);
         let out = process_through(FilterType::HighShelf, 4000.0, 6.0, 0.707, &sig);
         let gain_db = to_db(rms(&out[512..]) / rms(&sig[512..]));
-        assert!(gain_db > 3.0, "HighShelf should boost 16 kHz: got {gain_db:.2} dB");
+        assert!(
+            gain_db > 3.0,
+            "HighShelf should boost 16 kHz: got {gain_db:.2} dB"
+        );
     }
 
     #[test]
@@ -427,6 +452,9 @@ mod tests {
         let sig = sine_wave(100.0, SR, 8192);
         let out = process_through(FilterType::LowShelf, 2000.0, 6.0, 0.707, &sig);
         let gain_db = to_db(rms(&out[512..]) / rms(&sig[512..]));
-        assert!(gain_db > 3.0, "LowShelf should boost 100 Hz: got {gain_db:.2} dB");
+        assert!(
+            gain_db > 3.0,
+            "LowShelf should boost 100 Hz: got {gain_db:.2} dB"
+        );
     }
 }

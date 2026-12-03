@@ -337,11 +337,7 @@ pub fn refresh_tray_for_mute_change<R: Runtime>(app: &AppHandle<R>) {
 /// `muted` is passed in explicitly (rather than read off `DspParams` here)
 /// so the resolver stays a pure function. The single live caller
 /// ([`set_tray_state`]) reads `DspParams::is_muted()` and forwards it.
-pub fn resolve_tray_state(
-    state: &AudioEngineState,
-    base: TrayState,
-    muted: bool,
-) -> TrayState {
+pub fn resolve_tray_state(state: &AudioEngineState, base: TrayState, muted: bool) -> TrayState {
     // Red wins over everything. We don't surface a "Red+muted" icon
     // variant — composition happens in the tooltip instead.
     if matches!(base, TrayState::Red) {
@@ -521,7 +517,11 @@ fn load_icon<R: Runtime>(
     // We now log a WARN whenever the fallback is taken, so the next
     // accidental drop from `bundle.resources` is visible the first time
     // anyone runs the app — even on the dev's own Mac.
-    let bundled = app.path().resource_dir().ok().map(|d| d.join("icons").join(filename));
+    let bundled = app
+        .path()
+        .resource_dir()
+        .ok()
+        .map(|d| d.join("icons").join(filename));
 
     if let Some(path) = bundled.as_ref().filter(|p| p.exists()) {
         return Ok(Image::from_path(path)?);
@@ -635,9 +635,7 @@ fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
                 }
                 refresh_tray_menu_labels(app);
             } else {
-                log::warn!(
-                    "tray: main window not found before update check — proceeding anyway"
-                );
+                log::warn!("tray: main window not found before update check — proceeding anyway");
             }
             // Manual check: bypass the freshness cache (force=true). The
             // Rust pipeline emits `Checking { manual: true }` immediately,
@@ -894,10 +892,7 @@ pub fn header_label_for(version: &str, status: &UpdateStatus) -> String {
 /// Returns `("Checking…", false)` while a check is in flight, the transient
 /// "Up to date" / "Couldn't reach GitHub" disabled labels for manual
 /// terminals, and `("Check for Updates…", true)` otherwise.
-pub fn check_item_for(
-    status: &UpdateStatus,
-    last_manual_terminal: bool,
-) -> (&'static str, bool) {
+pub fn check_item_for(status: &UpdateStatus, last_manual_terminal: bool) -> (&'static str, bool) {
     match status {
         UpdateStatus::Checking { .. } => ("Checking…", false),
         UpdateStatus::UpToDate { .. } if last_manual_terminal => ("Up to date", false),
@@ -1069,9 +1064,9 @@ mod tests {
                         (b, false, false) => b,
                         // Muted variant never appears as the *base* —
                         // callers only compute Green/Yellow/Red.
-                        (TrayState::Muted, _, _) => unreachable!(
-                            "Muted is never a base state — only resolver output"
-                        ),
+                        (TrayState::Muted, _, _) => {
+                            unreachable!("Muted is never a base state — only resolver output")
+                        }
                     };
                     assert_eq!(
                         resolved, expected,
@@ -1102,7 +1097,10 @@ mod tests {
             menu_action_for(MENU_ID_CHECK_FOR_UPDATES),
             Some(MenuAction::CheckForUpdates)
         );
-        assert_eq!(menu_action_for(MENU_ID_OPEN_RELEASE), Some(MenuAction::OpenReleaseUrl));
+        assert_eq!(
+            menu_action_for(MENU_ID_OPEN_RELEASE),
+            Some(MenuAction::OpenReleaseUrl)
+        );
         // The version header is informational only.
         assert_eq!(menu_action_for(MENU_ID_UPDATE_HEADER), None);
     }
@@ -1139,7 +1137,9 @@ mod tests {
 
     #[test]
     fn check_item_reflects_in_flight_and_manual_results() {
-        let up_to_date = UpdateStatus::UpToDate { checked_at: String::new() };
+        let up_to_date = UpdateStatus::UpToDate {
+            checked_at: String::new(),
+        };
         let error = UpdateStatus::Error {
             error: update_check::ErrorKind::Network,
             checked_at: String::new(),
@@ -1149,7 +1149,10 @@ mod tests {
         assert!(!check_item_for(&UpdateStatus::Checking { manual: false }, false).1);
         // Manual results show transient, disabled feedback ...
         assert_eq!(check_item_for(&up_to_date, true), ("Up to date", false));
-        assert_eq!(check_item_for(&error, true), ("Couldn't reach GitHub", false));
+        assert_eq!(
+            check_item_for(&error, true),
+            ("Couldn't reach GitHub", false)
+        );
         // ... background results leave the item clickable.
         assert_eq!(check_item_for(&up_to_date, false), idle_item);
         assert_eq!(check_item_for(&error, false), idle_item);
@@ -1163,7 +1166,10 @@ mod tests {
             url: String::new(),
             checked_at: String::new(),
         };
-        assert_eq!(header_label_for("1.2.3", &UpdateStatus::Idle), "Klaar v1.2.3");
+        assert_eq!(
+            header_label_for("1.2.3", &UpdateStatus::Idle),
+            "Klaar v1.2.3"
+        );
         assert_eq!(
             header_label_for("1.2.3", &available).contains("Update available"),
             update_check::ENABLED

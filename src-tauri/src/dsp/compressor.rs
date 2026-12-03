@@ -1,3 +1,6 @@
+use crate::dsp::biquad::sanitise;
+use crate::dsp::params::DspParams;
+use crate::dsp::units::{db_to_linear, linear_to_db_detector, time_coeff};
 /// Feed-forward compressor with log-domain gain computation.
 ///
 /// Topology (Giannoulis, Massberg & Reiss, JAES 2012, eq. 16):
@@ -17,9 +20,6 @@
 ///   4. Convert smoothed GR back to linear, multiply by sample, multiply by
 ///      makeup gain.
 use std::sync::Arc;
-use crate::dsp::params::DspParams;
-use crate::dsp::biquad::sanitise;
-use crate::dsp::units::{db_to_linear, linear_to_db_detector, time_coeff};
 
 /// Release of the peak envelope detector. Short so the audible release
 /// comes from the gain smoother alone (matches the limiter's detector).
@@ -52,7 +52,6 @@ impl Compressor {
     /// Process `buffer` in place at `sample_rate`. Real-time safe: no
     /// allocation, no locks, bounded time.
     pub fn process(&mut self, buffer: &mut [f32], sample_rate: f32) {
-
         // Read parameters once per buffer
         let threshold_db = self.params.comp_threshold();
         let ratio = self.params.comp_ratio().max(1.0);
@@ -61,8 +60,7 @@ impl Compressor {
         let release_coeff = time_coeff(release_ms, sample_rate);
         // The detector's decay runs in series with the gain smoother, so it
         // must stay well below the user release or it would stretch it.
-        let env_release_coeff =
-            time_coeff(release_ms.min(ENVELOPE_RELEASE_MS), sample_rate);
+        let env_release_coeff = time_coeff(release_ms.min(ENVELOPE_RELEASE_MS), sample_rate);
         let makeup_linear = db_to_linear(self.params.comp_makeup_db());
 
         let slope = 1.0 - 1.0 / ratio; // > 0 for ratio > 1
@@ -105,7 +103,6 @@ impl Compressor {
 
         self.last_gain_reduction_db = max_reduction_db;
     }
-
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -119,7 +116,13 @@ mod tests {
 
     const SR: f32 = 48000.0;
 
-    fn make_comp(threshold_db: f32, ratio: f32, attack_ms: f32, release_ms: f32, makeup_db: f32) -> Compressor {
+    fn make_comp(
+        threshold_db: f32,
+        ratio: f32,
+        attack_ms: f32,
+        release_ms: f32,
+        makeup_db: f32,
+    ) -> Compressor {
         let params = Arc::new(DspParams::new());
         DspParams::set_f32(&params.comp_threshold, threshold_db);
         DspParams::set_f32(&params.comp_ratio, ratio);
@@ -385,7 +388,11 @@ mod tests {
             lo = lo.min(comp.last_gain_reduction_db);
             hi = hi.max(comp.last_gain_reduction_db);
         }
-        assert!(hi - lo < 0.1, "GR ripple {:.3} dB ({lo:.2}..{hi:.2})", hi - lo);
+        assert!(
+            hi - lo < 0.1,
+            "GR ripple {:.3} dB ({lo:.2}..{hi:.2})",
+            hi - lo
+        );
     }
 
     #[test]

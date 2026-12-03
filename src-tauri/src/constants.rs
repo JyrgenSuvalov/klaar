@@ -57,9 +57,15 @@ mod tests {
     #[test]
     fn driver_version_sites_agree() {
         let crate_version = driver_crate_version();
-        assert!(Version::parse(&crate_version).is_ok(), "unparseable {crate_version}");
+        assert!(
+            Version::parse(&crate_version).is_ok(),
+            "unparseable {crate_version}"
+        );
         assert_eq!(driver_plist_string("CFBundleVersion"), crate_version);
-        assert_eq!(driver_plist_string("CFBundleShortVersionString"), crate_version);
+        assert_eq!(
+            driver_plist_string("CFBundleShortVersionString"),
+            crate_version
+        );
     }
 
     #[test]
@@ -68,6 +74,9 @@ mod tests {
         // install a driver that still fails the check.
         let shipped = Version::parse(&driver_plist_string("CFBundleVersion")).unwrap();
         let min = Version::parse(MIN_DRIVER_VERSION).unwrap();
-        assert!(min <= shipped, "MIN_DRIVER_VERSION {min} > shipped driver {shipped}");
+        assert!(
+            min <= shipped,
+            "MIN_DRIVER_VERSION {min} > shipped driver {shipped}"
+        );
     }
 }

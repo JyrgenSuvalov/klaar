@@ -59,7 +59,6 @@ pub enum MicGateAction {
     Deny,
 }
 
-
 // ────────────────────────────────────────────────────────────────────────────
 // Pure decision layer
 // ────────────────────────────────────────────────────────────────────────────
@@ -113,9 +112,8 @@ mod ffi {
         // SAFETY: `AVMediaTypeAudio` is a static framework constant, and
         // `authorizationStatusForMediaType:` is a class-level query with no
         // thread affinity. Return value is a plain `NSInteger`.
-        let status = unsafe {
-            AVCaptureDevice::authorizationStatusForMediaType(audio_media_type())
-        };
+        let status =
+            unsafe { AVCaptureDevice::authorizationStatusForMediaType(audio_media_type()) };
         map_status(status)
     }
 

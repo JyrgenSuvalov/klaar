@@ -60,13 +60,18 @@ impl TypeVisitor for Collect {
 }
 
 fn generated() -> BTreeMap<PathBuf, String> {
-    let mut v = Collect { cfg: Config::new(), files: BTreeMap::new() };
+    let mut v = Collect {
+        cfg: Config::new(),
+        files: BTreeMap::new(),
+    };
     visit_roots(&mut v);
     v.files
 }
 
 fn checked_in(dir: &Path) -> BTreeMap<PathBuf, String> {
-    let Ok(entries) = std::fs::read_dir(dir) else { return BTreeMap::new() };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return BTreeMap::new();
+    };
     entries
         .map(|e| e.expect("readable entry").path())
         .filter(|p| p.extension().is_some_and(|ext| ext == "ts"))
@@ -84,7 +89,10 @@ fn ipc_types_are_current() {
 
     if std::env::var_os("KLAAR_WRITE_IPC_TYPES").is_some() {
         std::fs::create_dir_all(&dir).expect("create dir");
-        for stale in checked_in(&dir).keys().filter(|p| !expected.contains_key(*p)) {
+        for stale in checked_in(&dir)
+            .keys()
+            .filter(|p| !expected.contains_key(*p))
+        {
             std::fs::remove_file(dir.join(stale)).expect("remove stale file");
         }
         for (path, contents) in &expected {

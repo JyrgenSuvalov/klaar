@@ -31,7 +31,13 @@ pub struct ParamRange {
 
 impl ParamRange {
     const fn new(min: f32, max: f32, default: f32, reset: f32, unit: &'static str) -> Self {
-        Self { min, max, default, reset, unit }
+        Self {
+            min,
+            max,
+            default,
+            reset,
+            unit,
+        }
     }
 
     /// Whether `v` is inside the range. NaN never is.
@@ -100,28 +106,113 @@ pub struct ParamDef {
 }
 
 const fn def(param: Param, effect: &'static str, key: &'static str, range: ParamRange) -> ParamDef {
-    ParamDef { param, effect, key, range }
+    ParamDef {
+        param,
+        effect,
+        key,
+        range,
+    }
 }
 
 /// The scalar parameter table, in [`Param`] discriminant order.
 pub const SCALAR_PARAMS: [ParamDef; 16] = [
     //                                                     min      max     default  reset
-    def(Param::GateThreshold,    NOISE_GATE, "threshold",  ParamRange::new(-80.0,     0.0,  -80.0,  -40.0, "dB")),
-    def(Param::GateAttack,       NOISE_GATE, "attack",     ParamRange::new(  0.1,   100.0,   10.0,    5.0, "ms")),
-    def(Param::GateRelease,      NOISE_GATE, "release",    ParamRange::new(  1.0,  1000.0,  100.0,   50.0, "ms")),
-    def(Param::GateRange,        NOISE_GATE, "range",      ParamRange::new(-80.0,     0.0,  -60.0,  -60.0, "dB")),
-    def(Param::DeEsserFrequency, DE_ESSER,   "frequency",  ParamRange::new(2000.0, 12000.0, 6000.0, 6000.0, "Hz")),
-    def(Param::DeEsserThreshold, DE_ESSER,   "threshold",  ParamRange::new(-40.0,     0.0,  -20.0,  -20.0, "dB")),
-    def(Param::DeEsserRatio,     DE_ESSER,   "ratio",      ParamRange::new(  1.0,    10.0,    4.0,    4.0, ":1")),
-    def(Param::DeEsserAttack,    DE_ESSER,   "attack",     ParamRange::new(  0.1,    10.0,    1.0,    1.0, "ms")),
-    def(Param::DeEsserRelease,   DE_ESSER,   "release",    ParamRange::new( 10.0,   500.0,   50.0,   50.0, "ms")),
-    def(Param::CompThreshold,    COMPRESSOR, "threshold",  ParamRange::new(-60.0,     0.0,    0.0,  -18.0, "dB")),
-    def(Param::CompRatio,        COMPRESSOR, "ratio",      ParamRange::new(  1.0,    20.0,    1.0,    3.0, ":1")),
-    def(Param::CompAttack,       COMPRESSOR, "attack",     ParamRange::new(  0.1,   100.0,   10.0,   10.0, "ms")),
-    def(Param::CompRelease,      COMPRESSOR, "release",    ParamRange::new(  1.0,  1000.0,  100.0,  100.0, "ms")),
-    def(Param::CompMakeup,       COMPRESSOR, "makeupGain", ParamRange::new(  0.0,    30.0,    0.0,    0.0, "dB")),
-    def(Param::LimiterCeiling,   LIMITER,    "ceiling",    ParamRange::new(-20.0,     0.0,    0.0,   -1.0, "dBFS")),
-    def(Param::LimiterRelease,   LIMITER,    "release",    ParamRange::new(  1.0,   500.0,  100.0,   50.0, "ms")),
+    def(
+        Param::GateThreshold,
+        NOISE_GATE,
+        "threshold",
+        ParamRange::new(-80.0, 0.0, -80.0, -40.0, "dB"),
+    ),
+    def(
+        Param::GateAttack,
+        NOISE_GATE,
+        "attack",
+        ParamRange::new(0.1, 100.0, 10.0, 5.0, "ms"),
+    ),
+    def(
+        Param::GateRelease,
+        NOISE_GATE,
+        "release",
+        ParamRange::new(1.0, 1000.0, 100.0, 50.0, "ms"),
+    ),
+    def(
+        Param::GateRange,
+        NOISE_GATE,
+        "range",
+        ParamRange::new(-80.0, 0.0, -60.0, -60.0, "dB"),
+    ),
+    def(
+        Param::DeEsserFrequency,
+        DE_ESSER,
+        "frequency",
+        ParamRange::new(2000.0, 12000.0, 6000.0, 6000.0, "Hz"),
+    ),
+    def(
+        Param::DeEsserThreshold,
+        DE_ESSER,
+        "threshold",
+        ParamRange::new(-40.0, 0.0, -20.0, -20.0, "dB"),
+    ),
+    def(
+        Param::DeEsserRatio,
+        DE_ESSER,
+        "ratio",
+        ParamRange::new(1.0, 10.0, 4.0, 4.0, ":1"),
+    ),
+    def(
+        Param::DeEsserAttack,
+        DE_ESSER,
+        "attack",
+        ParamRange::new(0.1, 10.0, 1.0, 1.0, "ms"),
+    ),
+    def(
+        Param::DeEsserRelease,
+        DE_ESSER,
+        "release",
+        ParamRange::new(10.0, 500.0, 50.0, 50.0, "ms"),
+    ),
+    def(
+        Param::CompThreshold,
+        COMPRESSOR,
+        "threshold",
+        ParamRange::new(-60.0, 0.0, 0.0, -18.0, "dB"),
+    ),
+    def(
+        Param::CompRatio,
+        COMPRESSOR,
+        "ratio",
+        ParamRange::new(1.0, 20.0, 1.0, 3.0, ":1"),
+    ),
+    def(
+        Param::CompAttack,
+        COMPRESSOR,
+        "attack",
+        ParamRange::new(0.1, 100.0, 10.0, 10.0, "ms"),
+    ),
+    def(
+        Param::CompRelease,
+        COMPRESSOR,
+        "release",
+        ParamRange::new(1.0, 1000.0, 100.0, 100.0, "ms"),
+    ),
+    def(
+        Param::CompMakeup,
+        COMPRESSOR,
+        "makeupGain",
+        ParamRange::new(0.0, 30.0, 0.0, 0.0, "dB"),
+    ),
+    def(
+        Param::LimiterCeiling,
+        LIMITER,
+        "ceiling",
+        ParamRange::new(-20.0, 0.0, 0.0, -1.0, "dBFS"),
+    ),
+    def(
+        Param::LimiterRelease,
+        LIMITER,
+        "release",
+        ParamRange::new(1.0, 500.0, 100.0, 50.0, "ms"),
+    ),
 ];
 
 impl Param {
@@ -217,7 +308,11 @@ mod tests {
     fn frontend_table() -> FrontendTable {
         FrontendTable {
             effects: Effects,
-            eq_band: EqBandRanges { frequency: EQ_FREQUENCY, gain: EQ_GAIN, q: EQ_Q },
+            eq_band: EqBandRanges {
+                frequency: EQ_FREQUENCY,
+                gain: EQ_GAIN,
+                q: EQ_Q,
+            },
             eq_default_bands: crate::profile_manager::EqParams::default().bands,
         }
     }
@@ -258,7 +353,10 @@ mod tests {
 
     #[test]
     fn find_uses_camel_case_ipc_names() {
-        assert_eq!(Param::find(COMPRESSOR, "makeupGain"), Some(Param::CompMakeup));
+        assert_eq!(
+            Param::find(COMPRESSOR, "makeupGain"),
+            Some(Param::CompMakeup)
+        );
         assert_eq!(Param::find(COMPRESSOR, "makeup_gain"), None);
         assert_eq!(Param::find(DE_ESSER, "attack"), Some(Param::DeEsserAttack));
         assert_eq!(Param::find("eq", "gain"), None);
