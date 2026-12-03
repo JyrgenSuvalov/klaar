@@ -53,10 +53,14 @@ pnpm build:release          # host arch
 pnpm build:release:universal # fat x86_64+arm64
 ```
 
-`build:release` chains the driver build, ad-hoc signing, the Tauri bundle,
-and a verification pass (codesign, Mach-O slice type, architecture
-coverage) — use it for any artifact that leaves your machine. The output
-DMG lands in `src-tauri/target/release/bundle/dmg/`.
+`build:release` chains the driver build, ad-hoc signing, staging the
+driver into `src-tauri/resources/`, the Tauri bundle, and a verification
+pass over the `.app` and the driver inside it (codesign, Mach-O slice type,
+architecture coverage) — use it for any artifact that leaves your machine.
+It works on a fresh clone. The output DMG lands in
+`src-tauri/target/release/bundle/dmg/` (`target/universal-apple-darwin/…`
+for the universal build). Adding `uninstall.command` to the DMG drives
+Finder, so macOS may ask once to let your terminal control Finder.
 
 ## Develop
 
@@ -65,10 +69,11 @@ pnpm install
 pnpm dev:app
 ```
 
-`dev:app` rebuilds the driver crate, ad-hoc signs and stages the bundle
-(Tauri doesn't copy resources during `tauri dev`), then launches
-`pnpm tauri dev`. Re-run it whenever the driver changes; for
-frontend-only iteration, plain `pnpm tauri dev` is enough. Once the app
+`dev:app` rebuilds and ad-hoc signs the driver, stages it into
+`src-tauri/resources/` (the app's cargo build fails until a driver is
+staged there), then launches `pnpm tauri dev`. Run it at least once on a
+fresh clone and again whenever the driver changes; after that, plain
+`pnpm tauri dev` is enough for frontend-only iteration. Once the app
 is running, use the `install_driver` IPC command to register the driver
 with `coreaudiod`.
 

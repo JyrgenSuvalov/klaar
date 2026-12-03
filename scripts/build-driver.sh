@@ -4,10 +4,14 @@
 #
 # The driver crate doesn't have a `build.rs` (it relies on the
 # `linker-bundle.sh` wrapper to emit MH_BUNDLE), so we wrap the whole
-# post-build pipeline in a shell script invoked by CI and by the Tauri
-# `beforeBundleCommand` (via `stage-driver.sh`).
+# post-build pipeline in a shell script invoked by CI, `pnpm dev:app`,
+# `driver/dev-install.sh` and `scripts/build-release.sh`.
 #
-# `cargo build --release` produces `target/release/libKlaar.dylib`
+# This is the only place the driver is signed: everything downstream
+# (stage-driver.sh, the Tauri bundle, install_driver) copies the signed
+# bundle as-is.
+#
+# `cargo build --release` produces `<target-dir>/release/libKlaar.dylib`
 # (technically MH_BUNDLE thanks to `linker-bundle.sh`) — nothing more. This
 # script is the single source of truth for assembling the
 # `Klaar.driver/Contents/{MacOS/Klaar, Info.plist}` bundle skeleton
@@ -56,8 +60,11 @@ case "$HOST_TRIPLE" in
     ;;
 esac
 
-BUNDLE_OUT="$DRIVER_DIR/target/release/$BUNDLE_NAME"
-HOST_DYLIB="$DRIVER_DIR/target/release/$DYLIB_NAME"
+# Honour CARGO_TARGET_DIR / build.target-dir: assembling the bundle from a
+# hard-coded driver/target would package whatever stale dylib sits there.
+TARGET_DIR="$("$ROOT/scripts/cargo-target-dir.sh" "$DRIVER_DIR")"
+BUNDLE_OUT="$TARGET_DIR/release/$BUNDLE_NAME"
+HOST_DYLIB="$TARGET_DIR/release/$DYLIB_NAME"
 
 CARGO_FEATURE_ARGS=()
 if [[ "${KLAAR_DRIVER_DEV_LOGGING:-0}" == "1" ]]; then
@@ -66,7 +73,7 @@ fi
 
 echo "[build-driver] host=$HOST_TRIPLE universal=${KLAAR_DRIVER_UNIVERSAL:-0} dev-logging=${KLAAR_DRIVER_DEV_LOGGING:-0}"
 
-# 1. Host-arch release build. Produces target/release/libKlaar.dylib
+# 1. Host-arch release build. Produces <target-dir>/release/libKlaar.dylib
 #    (MH_BUNDLE via linker-bundle.sh). The `.driver` bundle skeleton is
 #    assembled by this script in step 3 — cargo does not produce it.
 cargo build --release ${CARGO_FEATURE_ARGS[@]+"${CARGO_FEATURE_ARGS[@]}"}
@@ -91,7 +98,7 @@ if [[ "${KLAAR_DRIVER_UNIVERSAL:-0}" == "1" ]]; then
   echo "[build-driver] building $OTHER_TRIPLE slice"
   KLAAR_DRIVER_SECOND_PASS=1 cargo build --release --target "$OTHER_TRIPLE" ${CARGO_FEATURE_ARGS[@]+"${CARGO_FEATURE_ARGS[@]}"}
 
-  OTHER_DYLIB="$DRIVER_DIR/target/$OTHER_TRIPLE/release/$DYLIB_NAME"
+  OTHER_DYLIB="$TARGET_DIR/$OTHER_TRIPLE/release/$DYLIB_NAME"
 
   if [[ ! -f "$OTHER_DYLIB" ]]; then
     echo "ERROR: cross-arch binary not found at $OTHER_DYLIB" >&2
