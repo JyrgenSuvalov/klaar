@@ -79,8 +79,9 @@ const RELEASE_URL: &str =
 /// than waiting indefinitely; background-check failures are silent anyway.
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Freshness window for the on-disk cache. T1/T3 skip the network call when
-/// `last_checked_at < 24h` ago; T5 always bypasses.
+/// Freshness window for the on-disk cache. Background triggers (T1, T3,
+/// periodic) skip the network call when `last_checked_at < 24h` ago; T5
+/// always bypasses.
 const CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Grace period at app launch before T1 fires the first background check —
@@ -92,11 +93,16 @@ const LAUNCH_GRACE: Duration = Duration::from_secs(30);
 const WAKE_DELAY: Duration = Duration::from_secs(10);
 
 /// Interval of the periodic background trigger. Shorter than [`CACHE_TTL`]
-/// on purpose: most ticks are cache hits, the network is still hit at most
-/// about once a day, and a failed check is retried within this interval
-/// rather than a whole day later. Measured on the monotonic clock, which
-/// does not advance while the Mac sleeps — wakes have their own trigger.
+/// so a tick that lands on a fresh cache doesn't push the next real check
+/// towards two days; the gate still keeps network calls to about one a
+/// day. Measured on the monotonic clock, which does not advance while the
+/// Mac sleeps — wakes have their own trigger.
 const PERIODIC_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// First retry delay after a failed background fetch. Doubles on each
+/// further failure, capped at [`PERIODIC_INTERVAL`], so a flaky network
+/// right after wake doesn't leave the check waiting for the next wake.
+const RETRY_INITIAL: Duration = Duration::from_secs(2 * 60);
 
 /// How long manual `UpToDate` / `Error` feedback stays in the tray before
 /// auto-reverting (to `Idle` or the prior `Available`).
@@ -472,24 +478,83 @@ fn needs_manual_revert(manual: bool, status: &UpdateStatus) -> bool {
 // Background trigger scheduler
 // ────────────────────────────────────────────────────────────────────────────
 
+/// What a check run tells the background scheduler.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckOutcome {
+    /// Nothing left to retry: fresh data was fetched or served from cache,
+    /// or another check already had it in hand.
+    Settled,
+    /// A network fetch was attempted and failed.
+    FetchFailed,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct TriggerTiming {
     launch_grace: Duration,
     wake_delay: Duration,
     periodic: Duration,
+    retry_initial: Duration,
 }
 
 const TRIGGER_TIMING: TriggerTiming = TriggerTiming {
     launch_grace: LAUNCH_GRACE,
     wake_delay: WAKE_DELAY,
     periodic: PERIODIC_INTERVAL,
+    retry_initial: RETRY_INITIAL,
 };
+
+/// Delay before retrying a failed background fetch, given the delay used
+/// after the previous consecutive failure (if any): starts at
+/// `retry_initial` and doubles, never exceeding `periodic`.
+fn next_retry_delay(previous: Option<Duration>, timing: &TriggerTiming) -> Duration {
+    previous
+        .map_or(timing.retry_initial, |d| d.saturating_mul(2))
+        .min(timing.periodic)
+}
+
+/// Deadline bookkeeping for [`run_background_triggers`]: how long until the
+/// next check, given what just happened.
+struct Schedule {
+    timing: TriggerTiming,
+    /// Delay armed after the last consecutive failed fetch, if any.
+    retry: Option<Duration>,
+}
+
+impl Schedule {
+    fn new(timing: TriggerTiming) -> Self {
+        Self { timing, retry: None }
+    }
+
+    /// After a check: the periodic interval, or after a failed fetch the
+    /// next backoff step (see [`next_retry_delay`]).
+    fn after_check(&mut self, outcome: CheckOutcome) -> Duration {
+        match outcome {
+            CheckOutcome::Settled => {
+                self.retry = None;
+                self.timing.periodic
+            }
+            CheckOutcome::FetchFailed => {
+                let delay = next_retry_delay(self.retry, &self.timing);
+                self.retry = Some(delay);
+                delay
+            }
+        }
+    }
+
+    /// After a wake: the wake delay. Also resets the backoff — the network
+    /// the earlier fetches failed on is not necessarily the one we woke on.
+    fn after_wake(&mut self) -> Duration {
+        self.retry = None;
+        self.timing.wake_delay
+    }
+}
 
 /// Single owner of the background triggers (launch, wake, periodic). Exactly
 /// one deadline is armed at a time: it starts at the launch grace, every
 /// wake re-arms it [`TriggerTiming::wake_delay`] out (so a burst of wakes
 /// yields one check, after the last), and every check re-arms it a periodic
-/// interval out. Runs for the life of the app; a closed wake channel only
+/// interval out — or, after a failed fetch, a backoff delay out (see
+/// [`Schedule`]). Runs for the life of the app; a closed wake channel only
 /// stops wake triggers.
 async fn run_background_triggers<F, Fut>(
     timing: TriggerTiming,
@@ -497,20 +562,21 @@ async fn run_background_triggers<F, Fut>(
     mut run_check: F,
 ) where
     F: FnMut() -> Fut,
-    Fut: Future<Output = ()>,
+    Fut: Future<Output = CheckOutcome>,
 {
     use tokio::time::{sleep_until, Instant};
 
+    let mut schedule = Schedule::new(timing);
     let mut deadline = Instant::now() + timing.launch_grace;
     let mut wakes_open = true;
     loop {
         tokio::select! {
             () = sleep_until(deadline) => {
-                run_check().await;
-                deadline = Instant::now() + timing.periodic;
+                let outcome = run_check().await;
+                deadline = Instant::now() + schedule.after_check(outcome);
             }
             wake = wakes.recv(), if wakes_open => match wake {
-                Some(()) => deadline = Instant::now() + timing.wake_delay,
+                Some(()) => deadline = Instant::now() + schedule.after_wake(),
                 None => wakes_open = false,
             },
         }
@@ -664,14 +730,15 @@ impl UpdateCheckHandle {
 
     /// Run an update check. `force = true` bypasses the freshness cache and
     /// flags the in-flight `Checking` variant as manual (which the tray
-    /// uses to decide whether to surface transient feedback).
-    pub async fn check<R: Runtime>(&self, app: &AppHandle<R>, force: bool) {
+    /// uses to decide whether to surface transient feedback). The outcome
+    /// drives the background scheduler's retry; manual callers ignore it.
+    pub async fn check<R: Runtime>(&self, app: &AppHandle<R>, force: bool) -> CheckOutcome {
         if !ENABLED {
-            return;
+            return CheckOutcome::Settled;
         }
         let Some(_slot) = self.inner.acquire_check_slot(force).await else {
             log::debug!("update_check: background trigger dropped, a check is in flight");
-            return;
+            return CheckOutcome::Settled;
         };
 
         let cache = read_cache(app);
@@ -685,10 +752,10 @@ impl UpdateCheckHandle {
             Utc::now(),
         ) {
             CheckPlan::Fetch => {}
-            CheckPlan::Skip => return,
+            CheckPlan::Skip => return CheckOutcome::Settled,
             CheckPlan::Serve(status) => {
                 self.inner.set_status(app, status, None).await;
-                return;
+                return CheckOutcome::Settled;
             }
         }
 
@@ -697,14 +764,19 @@ impl UpdateCheckHandle {
             .await;
         let result = fetch_latest_release(&self.inner.client, &self.inner.url).await;
         let outcome = resolve_fetch(result, &cache, &current_version, &now_rfc3339(), force);
-        if let Some(new_cache) = &outcome.cache {
-            write_cache(app, new_cache);
-        }
+        let check_outcome = match &outcome.cache {
+            Some(new_cache) => {
+                write_cache(app, new_cache);
+                CheckOutcome::Settled
+            }
+            None => CheckOutcome::FetchFailed,
+        };
         let revert = needs_manual_revert(force, &outcome.status);
         let token = self.inner.set_status(app, outcome.status, None).await;
         if let (true, Some(token)) = (revert, token) {
             self.spawn_manual_revert(app.clone(), token);
         }
+        check_outcome
     }
 
     /// After [`MANUAL_REVERT_AFTER`], move the manual terminal committed as
@@ -811,7 +883,7 @@ pub fn register<R: Runtime>(app: &AppHandle<R>) {
             let app = app.clone();
             async move {
                 let handle = app.state::<UpdateCheckHandle>();
-                handle.check(&app, false).await;
+                handle.check(&app, false).await
             }
         }));
     }
@@ -1419,13 +1491,20 @@ mod tests {
 
     impl SchedulerHarness {
         fn start(timing: TriggerTiming) -> Self {
+            Self::start_scripted(timing, Vec::new())
+        }
+
+        /// Run `i` reports `outcomes[i]`; runs past the script settle.
+        fn start_scripted(timing: TriggerTiming, outcomes: Vec<CheckOutcome>) -> Self {
             let runs = Arc::new(StdMutex::new(Vec::new()));
             let (tx, rx) = mpsc::unbounded_channel();
             let task = {
                 let runs = runs.clone();
                 tokio::spawn(run_background_triggers(timing, rx, move || {
-                    runs.lock().unwrap().push(Instant::now());
-                    async {}
+                    let mut runs = runs.lock().unwrap();
+                    let outcome = outcomes.get(runs.len()).copied().unwrap_or(CheckOutcome::Settled);
+                    runs.push(Instant::now());
+                    async move { outcome }
                 }))
             };
             Self { runs, wakes: Some(tx), task }
@@ -1464,6 +1543,7 @@ mod tests {
             launch_grace: Duration::from_millis(30),
             wake_delay: LONG,
             periodic: Duration::from_millis(40),
+            retry_initial: LONG,
         };
         let start = Instant::now();
         let h = SchedulerHarness::start(timing);
@@ -1479,6 +1559,7 @@ mod tests {
             launch_grace: LONG,
             wake_delay: Duration::from_millis(50),
             periodic: LONG,
+            retry_initial: LONG,
         };
         let h = SchedulerHarness::start(timing);
         let woke_at = Instant::now();
@@ -1493,6 +1574,7 @@ mod tests {
             launch_grace: LONG,
             wake_delay: Duration::from_millis(20),
             periodic: LONG,
+            retry_initial: LONG,
         };
         let h = SchedulerHarness::start(timing);
         for _ in 0..5 {
@@ -1509,10 +1591,90 @@ mod tests {
             launch_grace: Duration::from_millis(10),
             wake_delay: LONG,
             periodic: Duration::from_millis(10),
+            retry_initial: LONG,
         };
         let mut h = SchedulerHarness::start(timing);
         h.wakes = None;
         h.wait_for_runs(3).await;
+    }
+
+    #[test]
+    fn retry_delay_doubles_up_to_periodic() {
+        let timing = TriggerTiming {
+            launch_grace: LONG,
+            wake_delay: LONG,
+            periodic: Duration::from_secs(60),
+            retry_initial: Duration::from_secs(10),
+        };
+        let mut delays = Vec::new();
+        let mut previous = None;
+        for _ in 0..5 {
+            let delay = next_retry_delay(previous, &timing);
+            delays.push(delay.as_secs());
+            previous = Some(delay);
+        }
+        assert_eq!(delays, [10, 20, 40, 60, 60]);
+
+        let production = next_retry_delay(None, &TRIGGER_TIMING);
+        assert!(production < TRIGGER_TIMING.periodic);
+    }
+
+    #[tokio::test]
+    async fn failed_check_is_retried_with_backoff_then_goes_periodic() {
+        let timing = TriggerTiming {
+            launch_grace: Duration::from_millis(10),
+            wake_delay: LONG,
+            periodic: LONG,
+            retry_initial: Duration::from_millis(30),
+        };
+        let h = SchedulerHarness::start_scripted(
+            timing,
+            vec![CheckOutcome::FetchFailed, CheckOutcome::FetchFailed],
+        );
+        // With the periodic interval at an hour, these runs can only come
+        // from the retry backoff.
+        let runs = h.wait_for_runs(3).await;
+        assert!(runs[1] - runs[0] >= timing.retry_initial);
+        assert!(runs[2] - runs[1] >= timing.retry_initial * 2, "backoff doubles");
+
+        // The third run settles: back to the (hour-long) periodic interval.
+        tokio::time::sleep(timing.retry_initial * 8).await;
+        assert_eq!(h.runs().len(), 3);
+    }
+
+    fn backoff_timing() -> TriggerTiming {
+        TriggerTiming {
+            launch_grace: LONG,
+            wake_delay: Duration::from_secs(5),
+            periodic: Duration::from_secs(60),
+            retry_initial: Duration::from_secs(10),
+        }
+    }
+
+    #[test]
+    fn schedule_backs_off_on_failure_and_settles_to_periodic() {
+        use CheckOutcome::{FetchFailed, Settled};
+        let mut schedule = Schedule::new(backoff_timing());
+        let delays: Vec<u64> = [FetchFailed, FetchFailed, Settled, FetchFailed]
+            .into_iter()
+            .map(|o| schedule.after_check(o).as_secs())
+            .collect();
+        // A success resets the backoff, so the next failure starts over.
+        assert_eq!(delays, [10, 20, 60, 10]);
+    }
+
+    #[test]
+    fn schedule_wake_resets_backoff() {
+        let mut schedule = Schedule::new(backoff_timing());
+        for _ in 0..3 {
+            schedule.after_check(CheckOutcome::FetchFailed);
+        }
+        assert_eq!(schedule.after_wake(), Duration::from_secs(5));
+        assert_eq!(
+            schedule.after_check(CheckOutcome::FetchFailed),
+            Duration::from_secs(10),
+            "first failure after a wake retries at the initial delay"
+        );
     }
 
     // ────────── Manual-terminal transition predicates ──────────
@@ -1586,7 +1748,7 @@ mod tests {
 
     #[test]
     fn manual_result_event_silent_when_prev_is_not_checking() {
-        // The freshness short-circuit path (`emit_from_cache`) writes a
+        // The freshness short-circuit path (`CheckPlan::Serve`) writes a
         // terminal directly without going through `Checking`. That is by
         // definition a background trigger and MUST NOT emit.
         assert!(!manual_result_event_transition(
