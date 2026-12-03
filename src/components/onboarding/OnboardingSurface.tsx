@@ -22,9 +22,11 @@ interface Props {
    * idempotent — the gate will re-trigger if the driver isn't actually there.
    */
   onDismiss: () => void;
-  /** For the update-required screen. */
+  /** For the update-required and update-available screens. */
   installedVersion?: string | null;
   minVersion?: string;
+  /** For the update-available screen: version of the driver shipped in the app. */
+  bundledVersion?: string | null;
 }
 
 /**
@@ -37,6 +39,7 @@ interface Props {
  *   install-failure  — CopyFailed dialog (D5; RestartFailed retired when
  *                      install stopped touching coreaudiod)
  *   update-required  — MIN_DRIVER_VERSION gate (D6)
+ *   update-available — optional update to the newer driver shipped in the app
  *   reboot-required  — post-install reboot prompt; backed by file-store, not
  *                      sessionStorage
  *
@@ -49,6 +52,7 @@ export function OnboardingSurface({
   onDismiss,
   installedVersion,
   minVersion,
+  bundledVersion,
 }: Props) {
   const [screen, setScreen] = useState<OnboardingScreen>(initialScreen);
 
@@ -180,8 +184,23 @@ export function OnboardingSurface({
       // already configured their apps the first time around.
       return (
         <DriverUpdateRequiredDialog
+          mode="required"
           installedVersion={installedVersion ?? "unknown"}
           minVersion={minVersion ?? "required"}
+          onUpdated={handleUpdateSuccess}
+          onFailure={handleFailure}
+        />
+      );
+
+    case "update-available":
+      // Same install → reboot-required path as update-required; "Not Now"
+      // dismisses and the gate holds the offer back until the next launch.
+      return (
+        <DriverUpdateRequiredDialog
+          mode="optional"
+          installedVersion={installedVersion ?? "unknown"}
+          bundledVersion={bundledVersion ?? "newer"}
+          onLater={dismissAndClear}
           onUpdated={handleUpdateSuccess}
           onFailure={handleFailure}
         />

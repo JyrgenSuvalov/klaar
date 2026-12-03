@@ -22,8 +22,8 @@ use std::sync::{Arc, Mutex};
 use tauri::Manager;
 
 use commands::driver::{
-    get_installed_driver_version, install_driver, is_driver_file_present, is_driver_installed,
-    uninstall_driver,
+    get_bundled_driver_version, get_installed_driver_version, install_driver,
+    is_driver_file_present, is_driver_installed, uninstall_driver,
 };
 use commands::mute::{get_hotkey_warning, get_mute_state, set_mute, toggle_mute};
 use commands::system::{
@@ -546,6 +546,7 @@ pub fn run() {
             is_driver_file_present,
             is_driver_installed,
             get_installed_driver_version,
+            get_bundled_driver_version,
             install_driver,
             uninstall_driver,
             // System / diagnostics / update cache

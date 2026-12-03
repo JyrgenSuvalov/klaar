@@ -126,8 +126,11 @@ produce confusing failure modes.
 
 `src-tauri/src/constants.rs::MIN_DRIVER_VERSION` is the minimum driver
 `CFBundleVersion` the app requires. On launch, the enumeration gate compares
-the installed version against this constant and prompts the user to update if
-it's older.
+the installed version against this constant and requires the user to update if
+it's older. If the installed driver meets the minimum but the app bundles a
+newer driver, the gate offers an optional update instead — so a driver fix
+ships by bumping only the driver's own version (`driver/Cargo.toml` and
+`driver/Info.plist`), not `MIN_DRIVER_VERSION`.
 
 **Only bump this when the driver changes its ABI in a way the app depends
 on.** Examples of real ABI changes:
@@ -136,9 +139,8 @@ on.** Examples of real ABI changes:
 - Ring buffer layout / sample format changes.
 - New required properties on the HAL device.
 
-Cosmetic changes (log messages, internal refactors, test-only fixes) do
-**not** justify a bump — every bump forces existing users through an admin
-prompt on next launch, for no functional gain.
+Behaviour fixes, cosmetic changes and refactors do **not** justify a bump —
+every bump forces existing users through an admin prompt on next launch.
 
 When you do bump it, also bump `driver/Cargo.toml::version` and
 `driver/Info.plist::CFBundleVersion` in lockstep so the rebuilt bundle

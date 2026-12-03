@@ -31,6 +31,9 @@ export type OnboardingScreen =
   | { kind: "load-pending"; entry: LoadPendingEntryPoint }
   | { kind: "install-failure"; error: InstallError }
   | { kind: "update-required" }
+  // Installed driver meets `MIN_DRIVER_VERSION` but the app ships a newer one.
+  // Optional: the user can update now or defer until the next launch.
+  | { kind: "update-available" }
   // Post-install reboot prompt. Backed by the file-based onboarding store
   // (not sessionStorage) because it must survive app quit-and-relaunch but
   // be cleared by a real system reboot. See

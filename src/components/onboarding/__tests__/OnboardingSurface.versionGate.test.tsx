@@ -155,3 +155,65 @@ describe("OnboardingSurface — version-gate update flow", () => {
     expect(setRebootPendingMock).not.toHaveBeenCalled();
   });
 });
+
+describe("OnboardingSurface — optional driver update", () => {
+  it("shows both versions and installs through the same reboot-required path", async () => {
+    invokeMock.mockResolvedValue(undefined);
+
+    render(
+      <OnboardingSurface
+        initialScreen={{ kind: "update-available" }}
+        onDismiss={() => {}}
+        installedVersion="1.0.0"
+        minVersion="1.0.0"
+        bundledVersion="1.0.1"
+      />,
+    );
+
+    expect(screen.getByText("1.0.0")).toBeDefined();
+    expect(screen.getByText("1.0.1")).toBeDefined();
+
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Update Driver" }));
+    });
+
+    expect(invokeMock).toHaveBeenCalledWith("install_driver");
+    await waitFor(() => {
+      expect(screen.getByTestId("reboot-required-dialog")).toBeDefined();
+    });
+    expect(setRebootPendingMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("Not Now dismisses without installing", () => {
+    const onDismiss = vi.fn();
+
+    render(
+      <OnboardingSurface
+        initialScreen={{ kind: "update-available" }}
+        onDismiss={onDismiss}
+        installedVersion="1.0.0"
+        minVersion="1.0.0"
+        bundledVersion="1.0.1"
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Not Now" }));
+
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(invokeMock).not.toHaveBeenCalled();
+    expect(setRebootPendingMock).not.toHaveBeenCalled();
+  });
+
+  it("the required update has no way to skip it", () => {
+    render(
+      <OnboardingSurface
+        initialScreen={{ kind: "update-required" }}
+        onDismiss={() => {}}
+        installedVersion="0.9.0"
+        minVersion="1.0.0"
+      />,
+    );
+
+    expect(screen.queryByRole("button", { name: "Not Now" })).toBeNull();
+  });
+});

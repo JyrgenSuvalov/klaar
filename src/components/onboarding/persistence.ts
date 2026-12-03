@@ -16,6 +16,7 @@ import type { OnboardingScreen, InstallError } from "./types";
 
 export const STORAGE_KEY_ACTIVE_SCREEN = "klaar.onboarding.activeScreen";
 export const STORAGE_KEY_MOUNT_COUNT = "klaar.onboarding.mountCount";
+export const STORAGE_KEY_DEFERRED_DRIVER_UPDATE = "klaar.onboarding.deferredDriverUpdate";
 
 const TERMINAL_KINDS = new Set<OnboardingScreen["kind"]>([
   "install-failure",
@@ -145,4 +146,26 @@ function isValidInstallError(v: unknown): v is InstallError {
     return typeof obj.message === "string";
   }
   return true;
+}
+
+/**
+ * Remember that the user deferred the optional update to bundled driver
+ * `version`. Session-scoped on purpose: the offer returns on the next
+ * launch, and immediately if a different bundled version shows up.
+ */
+export function deferDriverUpdate(version: string): void {
+  try {
+    sessionStorage.setItem(STORAGE_KEY_DEFERRED_DRIVER_UPDATE, version);
+  } catch (e) {
+    console.warn("[onboarding/persistence] deferDriverUpdate failed:", e);
+  }
+}
+
+/** Bundled driver version the user deferred this session, if any. */
+export function readDeferredDriverUpdate(): string | null {
+  try {
+    return sessionStorage.getItem(STORAGE_KEY_DEFERRED_DRIVER_UPDATE);
+  } catch {
+    return null;
+  }
 }

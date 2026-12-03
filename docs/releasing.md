@@ -70,24 +70,32 @@ The driver crate is independently versioned. The release workflow does
 - `driver/Info.plist` (`CFBundleVersion` / `CFBundleShortVersionString`)
 - `src-tauri/src/constants.rs` (`MIN_DRIVER_VERSION`)
 
-These three are the CoreAudio bundle's ABI version and the app's
-minimum-driver-version policy. They're bumped **by hand** only when the
-driver ABI actually changes (device UID, ring-buffer layout, property
-table — see the `MIN_DRIVER_VERSION` doc-comment for the full bump
-policy). Bumping them on every app release would force every existing
-user through an admin-prompted reinstall.
+The first two are the driver's own version; the third is the app's
+minimum-driver-version policy. They're bumped **by hand**, never on every app
+release (that would push every existing user through an admin-prompted
+reinstall for nothing). `src-tauri/src/constants.rs` has a test that fails if
+the Cargo.toml and Info.plist versions disagree, or if `MIN_DRIVER_VERSION` is
+above the shipped driver.
 
-### Manual driver-ABI-bump procedure
+### Driver fix without an ABI change
 
-When you change driver ABI:
+1. Bump `driver/Cargo.toml` `[package].version` and both `CFBundleVersion`
+   and `CFBundleShortVersionString` in `driver/Info.plist` to the same new
+   version (e.g. `1.0.1`).
+2. Leave `MIN_DRIVER_VERSION` alone.
 
-1. Edit `driver/Info.plist` — update both `CFBundleVersion` and
-   `CFBundleShortVersionString` to the new ABI version (e.g. `1.1.0`).
-2. Edit `src-tauri/src/constants.rs` — update `MIN_DRIVER_VERSION` to
-   the same value.
-3. Edit `driver/Cargo.toml` — update `[package].version` to the same
-   value (kept in sync by convention, since nothing currently templates
-   one from the other).
-4. Commit the three edits as one change before the next release.
+Existing users whose installed driver is older than the bundled one get an
+optional "Update the Klaar audio driver" prompt on launch, which they can
+defer until the next launch.
 
-Existing users will be prompted to reinstall the driver on next launch.
+### Driver ABI change
+
+When you change driver ABI (device UID, ring-buffer layout, property table —
+see the `MIN_DRIVER_VERSION` doc-comment):
+
+1. Bump the driver version as above.
+2. Set `MIN_DRIVER_VERSION` in `src-tauri/src/constants.rs` to the same
+   value.
+3. Commit the edits as one change before the next release.
+
+Existing users are then required to update the driver on next launch.

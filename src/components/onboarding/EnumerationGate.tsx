@@ -8,7 +8,9 @@ import { UpdateAvailableBanner } from "./UpdateAvailableBanner";
 import { isOlderThan } from "@/lib/semver";
 import {
   clearPersistedScreen,
+  deferDriverUpdate,
   incrementMountCount,
+  readDeferredDriverUpdate,
   readPersistedScreen,
 } from "./persistence";
 import { reportFrontendError } from "@/lib/reportFrontendError";
@@ -27,6 +29,7 @@ interface GateState {
   screen: OnboardingScreen | null | "main";
   installedVersion: string | null;
   minVersion: string;
+  bundledVersion: string | null;
   appVersion: string;
 }
 
@@ -42,8 +45,10 @@ interface GateState {
  *     event when any selected device goes missing; we don't need to match
  *     UIDs here because the same `is_driver_installed` check tells us).
  *   - After the enumeration check passes, run the version gate against
- *     `MIN_DRIVER_VERSION`. Older → update-required screen. Newer-or-equal
- *     → main UI.
+ *     `MIN_DRIVER_VERSION`. Older → update-required screen (blocking).
+ *   - Otherwise, if the driver shipped in the app is newer than the
+ *     installed one → update-available screen (optional, deferrable for the
+ *     rest of the session). Else → main UI.
  *   - Dismissal ("I'll Restart Later", Done) clears the onboarding state
  *     for the current session; the next event-triggered re-evaluation will
  *     re-fire if the driver is still missing.
@@ -59,6 +64,7 @@ export function EnumerationGate({ children }: Props) {
       screen: persisted ?? null,
       installedVersion: null,
       minVersion: "1.0.0",
+      bundledVersion: null,
       appVersion: "0.0.0",
     };
   });
@@ -125,9 +131,14 @@ export function EnumerationGate({ children }: Props) {
       }
 
       // Enumeration passed — now the version gate.
-      const [installedVersion, minVersion] = await Promise.all([
+      const [installedVersion, minVersion, bundledVersion] = await Promise.all([
         invoke<string | null>("get_installed_driver_version"),
         invoke<string>("get_min_driver_version"),
+        // The optional-update offer is a nicety: never let it break the gate.
+        invoke<string | null>("get_bundled_driver_version").catch((e: unknown) => {
+          console.warn("[EnumerationGate] get_bundled_driver_version failed:", e);
+          return null;
+        }),
       ]);
 
       if (installedVersion && isOlderThan(installedVersion, minVersion)) {
@@ -162,6 +173,22 @@ export function EnumerationGate({ children }: Props) {
           installedVersion,
           minVersion,
           screen: { kind: "post-install-apps" },
+        }));
+        return;
+      }
+
+      if (
+        installedVersion &&
+        bundledVersion &&
+        bundledVersion !== readDeferredDriverUpdate() &&
+        isOlderThan(installedVersion, bundledVersion)
+      ) {
+        setState((s) => ({
+          ...s,
+          installedVersion,
+          minVersion,
+          bundledVersion,
+          screen: { kind: "update-available" },
         }));
         return;
       }
@@ -245,6 +272,17 @@ export function EnumerationGate({ children }: Props) {
   }, [reevaluate, reevaluateFromEvent, applyRebootPendingIfActive]);
 
   const handleDismiss = () => {
+    // Any way out of the optional-update offer (Not Now, or Later on the
+    // reboot prompt after updating) defers it; re-offering on every window
+    // focus would make "optional" meaningless.
+    if (
+      state.screen !== null &&
+      state.screen !== "main" &&
+      state.screen.kind === "update-available" &&
+      state.bundledVersion
+    ) {
+      deferDriverUpdate(state.bundledVersion);
+    }
     dismissedUntilEventRef.current = true;
     setState((s) => ({ ...s, screen: "main" }));
   };
@@ -271,6 +309,7 @@ export function EnumerationGate({ children }: Props) {
         onDismiss={handleDismiss}
         installedVersion={state.installedVersion}
         minVersion={state.minVersion}
+        bundledVersion={state.bundledVersion}
       />
     </OnboardingErrorBoundary>
   );
