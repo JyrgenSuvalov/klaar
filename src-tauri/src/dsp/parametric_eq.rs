@@ -140,7 +140,7 @@ mod tests {
     fn disabled_band_has_no_effect() {
         let params = Arc::new(DspParams::new());
         // Disable band 0, set it to +12 dB at 1 kHz
-        params.eq_bands[0].enabled.store(0.0f32.to_bits(), Ordering::Relaxed);
+        params.eq_bands[0].set_enabled(false);
         params.eq_bands[0].frequency.store(1000.0f32.to_bits(), Ordering::Relaxed);
         params.eq_bands[0].gain.store(12.0f32.to_bits(), Ordering::Relaxed);
         params.eq_bands[0].q.store(4.0f32.to_bits(), Ordering::Relaxed);
@@ -164,10 +164,10 @@ mod tests {
         let params = Arc::new(DspParams::new());
         // Disable all other bands, enable band 3 at +6 dB / 1 kHz / Q 4
         for band in &params.eq_bands {
-            band.enabled.store(0.0f32.to_bits(), Ordering::Relaxed);
+            band.set_enabled(false);
         }
-        params.eq_bands[3].enabled.store(1.0f32.to_bits(), Ordering::Relaxed);
-        params.eq_bands[3].filter_type.store(FilterType::Bell.to_f32().to_bits(), Ordering::Relaxed);
+        params.eq_bands[3].set_enabled(true);
+        params.eq_bands[3].set_filter_type(FilterType::Bell);
         params.eq_bands[3].frequency.store(1000.0f32.to_bits(), Ordering::Relaxed);
         params.eq_bands[3].gain.store(6.0f32.to_bits(), Ordering::Relaxed);
         params.eq_bands[3].q.store(4.0f32.to_bits(), Ordering::Relaxed);
@@ -189,11 +189,11 @@ mod tests {
         // Two bands both boosting the same 1 kHz signal: +3 dB + +3 dB ≈ +6 dB
         let params = Arc::new(DspParams::new());
         for band in &params.eq_bands {
-            band.enabled.store(0.0f32.to_bits(), Ordering::Relaxed);
+            band.set_enabled(false);
         }
         for band in &params.eq_bands[..2] {
-            band.enabled.store(1.0f32.to_bits(), Ordering::Relaxed);
-            band.filter_type.store(FilterType::Bell.to_f32().to_bits(), Ordering::Relaxed);
+            band.set_enabled(true);
+            band.set_filter_type(FilterType::Bell);
             band.frequency.store(1000.0f32.to_bits(), Ordering::Relaxed);
             band.gain.store(3.0f32.to_bits(), Ordering::Relaxed);
             band.q.store(4.0f32.to_bits(), Ordering::Relaxed);
@@ -235,16 +235,16 @@ mod tests {
 
         for p in [&params_12, &params_48] {
             for band in &p.eq_bands {
-                band.enabled.store(0.0f32.to_bits(), Ordering::Relaxed);
+                band.set_enabled(false);
             }
-            p.eq_bands[0].enabled.store(1.0f32.to_bits(), Ordering::Relaxed);
+            p.eq_bands[0].set_enabled(true);
             p.eq_bands[0].frequency.store(1000.0f32.to_bits(), Ordering::Relaxed);
             p.eq_bands[0].gain.store(0.0f32.to_bits(), Ordering::Relaxed);
             p.eq_bands[0].q.store(0.707f32.to_bits(), Ordering::Relaxed);
         }
 
-        params_12.eq_bands[0].filter_type.store(FilterType::HighPass.to_f32().to_bits(), Ordering::Relaxed);
-        params_48.eq_bands[0].filter_type.store(FilterType::HighPass48.to_f32().to_bits(), Ordering::Relaxed);
+        params_12.eq_bands[0].set_filter_type(FilterType::HighPass);
+        params_48.eq_bands[0].set_filter_type(FilterType::HighPass48);
 
         let sig = sine_wave(100.0, 16384);
 
@@ -273,16 +273,16 @@ mod tests {
 
         for p in [&params_12, &params_48] {
             for band in &p.eq_bands {
-                band.enabled.store(0.0f32.to_bits(), Ordering::Relaxed);
+                band.set_enabled(false);
             }
-            p.eq_bands[0].enabled.store(1.0f32.to_bits(), Ordering::Relaxed);
+            p.eq_bands[0].set_enabled(true);
             p.eq_bands[0].frequency.store(1000.0f32.to_bits(), Ordering::Relaxed);
             p.eq_bands[0].gain.store(0.0f32.to_bits(), Ordering::Relaxed);
             p.eq_bands[0].q.store(0.707f32.to_bits(), Ordering::Relaxed);
         }
 
-        params_12.eq_bands[0].filter_type.store(FilterType::LowPass.to_f32().to_bits(), Ordering::Relaxed);
-        params_48.eq_bands[0].filter_type.store(FilterType::LowPass48.to_f32().to_bits(), Ordering::Relaxed);
+        params_12.eq_bands[0].set_filter_type(FilterType::LowPass);
+        params_48.eq_bands[0].set_filter_type(FilterType::LowPass48);
 
         let sig = sine_wave(10000.0, 16384);
 
@@ -307,10 +307,10 @@ mod tests {
     fn highpass48_passes_above_cutoff() {
         let params = Arc::new(DspParams::new());
         for band in &params.eq_bands {
-            band.enabled.store(0.0f32.to_bits(), Ordering::Relaxed);
+            band.set_enabled(false);
         }
-        params.eq_bands[0].enabled.store(1.0f32.to_bits(), Ordering::Relaxed);
-        params.eq_bands[0].filter_type.store(FilterType::HighPass48.to_f32().to_bits(), Ordering::Relaxed);
+        params.eq_bands[0].set_enabled(true);
+        params.eq_bands[0].set_filter_type(FilterType::HighPass48);
         params.eq_bands[0].frequency.store(200.0f32.to_bits(), Ordering::Relaxed);
         params.eq_bands[0].q.store(0.707f32.to_bits(), Ordering::Relaxed);
 
@@ -327,10 +327,10 @@ mod tests {
     fn lowpass48_passes_below_cutoff() {
         let params = Arc::new(DspParams::new());
         for band in &params.eq_bands {
-            band.enabled.store(0.0f32.to_bits(), Ordering::Relaxed);
+            band.set_enabled(false);
         }
-        params.eq_bands[0].enabled.store(1.0f32.to_bits(), Ordering::Relaxed);
-        params.eq_bands[0].filter_type.store(FilterType::LowPass48.to_f32().to_bits(), Ordering::Relaxed);
+        params.eq_bands[0].set_enabled(true);
+        params.eq_bands[0].set_filter_type(FilterType::LowPass48);
         params.eq_bands[0].frequency.store(8000.0f32.to_bits(), Ordering::Relaxed);
         params.eq_bands[0].q.store(0.707f32.to_bits(), Ordering::Relaxed);
 
@@ -437,11 +437,11 @@ mod tests {
     fn measured_response_db(r: &EqReference) -> [f64; 12] {
         let params = Arc::new(DspParams::new());
         for band in &params.eq_bands {
-            band.enabled.store(0.0f32.to_bits(), Ordering::Relaxed);
+            band.set_enabled(false);
         }
         let b = &params.eq_bands[0];
-        b.enabled.store(1.0f32.to_bits(), Ordering::Relaxed);
-        b.filter_type.store(r.filter_type.to_f32().to_bits(), Ordering::Relaxed);
+        b.set_enabled(true);
+        b.set_filter_type(r.filter_type);
         b.frequency.store(r.freq.to_bits(), Ordering::Relaxed);
         b.gain.store(r.gain.to_bits(), Ordering::Relaxed);
         b.q.store(r.q.to_bits(), Ordering::Relaxed);

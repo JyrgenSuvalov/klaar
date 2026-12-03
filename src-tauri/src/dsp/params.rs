@@ -4,17 +4,18 @@
 /// between the audio thread (reads) and IPC command handlers (writes).
 ///
 /// Ranges and defaults live in [`super::param_table`].
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 
 use super::param_table::{self as table, Param, EQ_BAND_COUNT, SCALAR_PARAMS};
 use crate::profile_manager::{AllDspParams, EqBandData, FilterTypeSerde};
 
 // ────────────────────────────────────────────────────────────────────────────
-// Filter type enum (stored as f32 bits)
+// Filter type enum
 // ────────────────────────────────────────────────────────────────────────────
 
 /// Biquad filter type variants.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[repr(u8)]
 pub enum FilterType {
     Bell = 0,
     HighPass = 1,
@@ -31,8 +32,9 @@ pub enum FilterType {
 }
 
 impl FilterType {
-    pub fn from_f32(v: f32) -> Self {
-        match v as u32 {
+    /// Inverse of `self as u8`; anything unknown reads as Bell.
+    pub fn from_u8(v: u8) -> Self {
+        match v {
             1 => FilterType::HighPass,
             2 => FilterType::LowPass,
             3 => FilterType::HighShelf,
@@ -42,10 +44,6 @@ impl FilterType {
             7 => FilterType::LowPass48,
             _ => FilterType::Bell,
         }
-    }
-
-    pub fn to_f32(self) -> f32 {
-        self as u32 as f32
     }
 
     /// Returns the number of cascaded biquad stages needed for this filter type.
@@ -113,8 +111,8 @@ impl FilterTypeSerde {
 // ────────────────────────────────────────────────────────────────────────────
 
 pub struct EqBandParams {
-    pub enabled: AtomicU32,     // 0.0 = disabled, 1.0 = enabled
-    pub filter_type: AtomicU32, // FilterType as f32 bits
+    pub enabled: AtomicBool,
+    pub filter_type: AtomicU8,  // FilterType discriminant
     pub frequency: AtomicU32,   // Hz
     pub gain: AtomicU32,        // dB
     pub q: AtomicU32,           // Q factor
@@ -123,8 +121,8 @@ pub struct EqBandParams {
 impl EqBandParams {
     fn new(band: &EqBandData) -> Self {
         let p = Self {
-            enabled: AtomicU32::new(0),
-            filter_type: AtomicU32::new(0),
+            enabled: AtomicBool::new(false),
+            filter_type: AtomicU8::new(0),
             frequency: AtomicU32::new(0),
             gain: AtomicU32::new(0),
             q: AtomicU32::new(0),
@@ -137,19 +135,27 @@ impl EqBandParams {
     /// Write a whole band. Values are stored as given; callers validate or
     /// clamp them against `param_table` first.
     pub fn store(&self, enabled: bool, filter_type: FilterType, frequency: f32, gain: f32, q: f32) {
-        self.enabled.store((if enabled { 1.0f32 } else { 0.0f32 }).to_bits(), Ordering::Relaxed);
-        self.filter_type.store(filter_type.to_f32().to_bits(), Ordering::Relaxed);
+        self.set_enabled(enabled);
+        self.set_filter_type(filter_type);
         self.frequency.store(frequency.to_bits(), Ordering::Relaxed);
         self.gain.store(gain.to_bits(), Ordering::Relaxed);
         self.q.store(q.to_bits(), Ordering::Relaxed);
     }
 
+    pub fn set_enabled(&self, enabled: bool) {
+        self.enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn set_filter_type(&self, filter_type: FilterType) {
+        self.filter_type.store(filter_type as u8, Ordering::Relaxed);
+    }
+
     pub fn get_enabled(&self) -> bool {
-        f32::from_bits(self.enabled.load(Ordering::Relaxed)) != 0.0
+        self.enabled.load(Ordering::Relaxed)
     }
 
     pub fn get_filter_type(&self) -> FilterType {
-        FilterType::from_f32(f32::from_bits(self.filter_type.load(Ordering::Relaxed)))
+        FilterType::from_u8(self.filter_type.load(Ordering::Relaxed))
     }
 
     pub fn get_frequency(&self) -> f32 {
@@ -465,6 +471,19 @@ mod tests {
         assert_eq!(b.get_frequency(), 20.0);
         assert_eq!(b.get_gain(), 24.0);
         assert_eq!(b.get_q(), 0.1);
+    }
+
+    #[test]
+    fn filter_type_round_trips_through_its_atomic() {
+        use FilterType::*;
+        let band = EqBandParams::new(&EqBandData::default());
+        for ft in [Bell, HighPass, LowPass, HighShelf, LowShelf, BandPass, HighPass48, LowPass48] {
+            band.set_filter_type(ft);
+            assert_eq!(band.get_filter_type(), ft);
+        }
+        assert_eq!(FilterType::from_u8(200), Bell);
+        band.set_enabled(false);
+        assert!(!band.get_enabled());
     }
 
     #[test]
