@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ModalShell, ModalHeader, ModalBody, ModalFooter, ModalButton } from "./ModalShell";
-import { setRebootPending } from "@/state/onboardingPersistedStore";
+import { setRebootPending } from "@/store/onboardingPersistedStore";
 
 /**
  * Structured error returned by the `request_reboot` Tauri command. Mirrors

@@ -24,7 +24,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
 }));
 
-vi.mock("@/state/onboardingPersistedStore", () => ({
+vi.mock("@/store/onboardingPersistedStore", () => ({
   setRebootPending: vi.fn().mockResolvedValue(undefined),
   getRebootPending: vi.fn().mockResolvedValue(false),
   clearRebootPending: vi.fn().mockResolvedValue(undefined),
@@ -62,7 +62,7 @@ import { invoke } from "@tauri-apps/api/core";
 import {
   setPendingPostInstallApps,
   setRebootPending,
-} from "@/state/onboardingPersistedStore";
+} from "@/store/onboardingPersistedStore";
 import { OnboardingSurface } from "../OnboardingSurface";
 
 const invokeMock = invoke as unknown as ReturnType<typeof vi.fn>;

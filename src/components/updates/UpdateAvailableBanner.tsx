@@ -6,7 +6,7 @@ import {
   subscribeUpdateStatus,
   type UpdateStatus,
 } from "@/lib/updateCheck";
-import { useDismissedUpdateTagsStore } from "@/state/dismissedUpdateTagsStore";
+import { useDismissedUpdateTagsStore } from "@/store/dismissedUpdateTagsStore";
 import { a11y } from "@/i18n/a11yStrings";
 
 /**

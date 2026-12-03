@@ -7,7 +7,7 @@
  * `install_driver` stopped touching `coreaudiod` and stopped polling for the
  * device to appear. Post-install device materialisation is now deferred until
  * the user reboots — see `RebootRequiredDialog` and
- * `state/onboardingPersistedStore.ts`.
+ * `store/onboardingPersistedStore.ts`.
  */
 export type InstallError =
   | { kind: "UserCancelled" }
@@ -40,5 +40,5 @@ export type OnboardingScreen =
   // Post-install reboot prompt. Backed by the file-based onboarding store
   // (not sessionStorage) because it must survive app quit-and-relaunch but
   // be cleared by a real system reboot. See
-  // `state/onboardingPersistedStore.ts`.
+  // `store/onboardingPersistedStore.ts`.
   | { kind: "reboot-required" };

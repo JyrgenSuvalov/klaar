@@ -8,16 +8,16 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import App from "./App";
-import { EnumerationGate } from "./components/onboarding";
+import { EnumerationGate } from "./components/onboarding/EnumerationGate";
 import { AboutDialog } from "./components/AboutDialog";
 import { AppErrorBoundary } from "./components/AppErrorBoundary";
-import { UpdateResultDialog } from "./components/onboarding/UpdateResultDialog";
-import { useAboutStore } from "./state/aboutStore";
+import { UpdateResultDialog } from "./components/updates/UpdateResultDialog";
+import { useAboutStore } from "./store/aboutStore";
 import {
   UPDATE_CHECK_ENABLED,
   type UpdateStatus,
 } from "./lib/updateCheck";
-import { useUpdateResultDialogStore } from "./state/updateResultDialogStore";
+import { useUpdateResultDialogStore } from "./store/updateResultDialogStore";
 import "./index.css";
 
 /** Mirrors `update_check::UPDATE_MANUAL_RESULT_EVENT` on the Rust side. */

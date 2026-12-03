@@ -40,11 +40,11 @@ import {
 } from "@/components/ui/dialog";
 import { ModalButton } from "@/components/onboarding/ModalShell";
 import type { ErrorKind } from "@/lib/updateCheck";
-import { useAboutStore } from "@/state/aboutStore";
+import { useAboutStore } from "@/store/aboutStore";
 import {
   useUpdateResultDialogStore,
   type UpdateManualResultPayload,
-} from "@/state/updateResultDialogStore";
+} from "@/store/updateResultDialogStore";
 
 /**
  * Auto-dismiss timeout for `up_to_date` and `error` payloads. Matches the

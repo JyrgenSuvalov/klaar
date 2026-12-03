@@ -238,7 +238,7 @@ a release for a day. Background failures are silent. The tray's
 The cache is `~/Library/Application Support/eu.jyrkki.Klaar/update-check.json`
 (Tauri's app-data directory, named after the bundle identifier). Tags the
 user dismissed from the banner are kept separately, in the webview's
-`localStorage` (`src/state/dismissedUpdateTagsStore.ts`), so dismissing
+`localStorage` (`src/store/dismissedUpdateTagsStore.ts`), so dismissing
 the banner never hides the tray's "update available" item.
 
 `src/lib/updateCheck.ts` is only the frontend bridge: it subscribes to the

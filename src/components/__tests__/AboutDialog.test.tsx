@@ -24,7 +24,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { invoke } from "@tauri-apps/api/core";
 import { AboutDialog } from "../AboutDialog";
-import { useAboutStore } from "@/state/aboutStore";
+import { useAboutStore } from "@/store/aboutStore";
 import { ModalShell, ModalHeader } from "@/components/onboarding/ModalShell";
 
 const openUrlMock = openUrl as unknown as ReturnType<typeof vi.fn>;

@@ -35,7 +35,7 @@ vi.mock("../RebootRequiredDialog", () => ({
 
 // `OnboardingSurface` calls `setRebootPending()` on the install-success path.
 // Stub the file-backed store so the test runs without a Tauri host.
-vi.mock("@/state/onboardingPersistedStore", () => ({
+vi.mock("@/store/onboardingPersistedStore", () => ({
   setRebootPending: vi.fn().mockResolvedValue(undefined),
   getRebootPending: vi.fn().mockResolvedValue(false),
   clearRebootPending: vi.fn().mockResolvedValue(undefined),

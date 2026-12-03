@@ -35,7 +35,7 @@ vi.mock("@tauri-apps/api/app", () => ({
 }));
 
 // File-backed store mock — the entire reason for this test file.
-vi.mock("@/state/onboardingPersistedStore", () => ({
+vi.mock("@/store/onboardingPersistedStore", () => ({
   getRebootPending: vi.fn().mockResolvedValue(false),
   setRebootPending: vi.fn().mockResolvedValue(undefined),
   clearRebootPending: vi.fn().mockResolvedValue(undefined),
@@ -58,7 +58,7 @@ vi.mock("../OnboardingErrorBoundary", () => ({
   ),
 }));
 
-vi.mock("../UpdateAvailableBanner", () => ({
+vi.mock("@/components/updates/UpdateAvailableBanner", () => ({
   UpdateAvailableBanner: () => null,
 }));
 
@@ -72,7 +72,7 @@ import {
   STORAGE_KEY_MOUNT_COUNT,
 } from "../persistence";
 import { invoke } from "@tauri-apps/api/core";
-import { getRebootPending } from "@/state/onboardingPersistedStore";
+import { getRebootPending } from "@/store/onboardingPersistedStore";
 
 const invokeMock = vi.mocked(invoke);
 const getRebootPendingMock = getRebootPending as unknown as ReturnType<

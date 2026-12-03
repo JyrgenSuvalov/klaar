@@ -20,7 +20,7 @@ vi.mock("@tauri-apps/api/app", () => ({
   getVersion: vi.fn().mockResolvedValue("1.0.0"),
 }));
 
-vi.mock("@/state/onboardingPersistedStore", () => ({
+vi.mock("@/store/onboardingPersistedStore", () => ({
   getRebootPending: vi.fn().mockResolvedValue(false),
   setRebootPending: vi.fn().mockResolvedValue(undefined),
   clearRebootPending: vi.fn().mockResolvedValue(undefined),
@@ -52,7 +52,7 @@ vi.mock("../OnboardingErrorBoundary", () => ({
   ),
 }));
 
-vi.mock("../UpdateAvailableBanner", () => ({
+vi.mock("@/components/updates/UpdateAvailableBanner", () => ({
   UpdateAvailableBanner: () => null,
 }));
 

@@ -25,7 +25,7 @@ import {
 import { BlueskyIcon } from "@/components/icons/BlueskyIcon";
 import { MastodonIcon } from "@/components/icons/MastodonIcon";
 import { EmailIcon } from "@/components/icons/EmailIcon";
-import { useAboutStore } from "@/state/aboutStore";
+import { useAboutStore } from "@/store/aboutStore";
 
 const URL_WEBSITE = "https://jyrkki.eu";
 const URL_EMAIL = "mailto:hey@jyrkki.eu";

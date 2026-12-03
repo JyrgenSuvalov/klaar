@@ -30,7 +30,7 @@ vi.mock("@tauri-apps/api/app", () => ({
   getVersion: vi.fn().mockResolvedValue("1.0.0"),
 }));
 
-vi.mock("@/state/onboardingPersistedStore", () => ({
+vi.mock("@/store/onboardingPersistedStore", () => ({
   getRebootPending: vi.fn().mockResolvedValue(false),
   setRebootPending: vi.fn().mockResolvedValue(undefined),
   clearRebootPending: vi.fn().mockResolvedValue(undefined),
@@ -53,7 +53,7 @@ vi.mock("../OnboardingErrorBoundary", () => ({
   ),
 }));
 
-vi.mock("../UpdateAvailableBanner", () => ({
+vi.mock("@/components/updates/UpdateAvailableBanner", () => ({
   UpdateAvailableBanner: () => null,
 }));
 
@@ -66,7 +66,7 @@ import { invoke } from "@tauri-apps/api/core";
 import {
   getPendingPostInstallApps,
   getRebootPending,
-} from "@/state/onboardingPersistedStore";
+} from "@/store/onboardingPersistedStore";
 
 const invokeMock = vi.mocked(invoke);
 const getRebootPendingMock = getRebootPending as unknown as ReturnType<

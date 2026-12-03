@@ -10,7 +10,7 @@ import {
   clearPendingPostInstallApps,
   setPendingPostInstallApps,
   setRebootPending,
-} from "@/state/onboardingPersistedStore";
+} from "@/store/onboardingPersistedStore";
 import type { InstallError, LoadPendingEntryPoint, OnboardingScreen } from "./types";
 
 interface Props {
@@ -44,7 +44,7 @@ interface Props {
  *                      sessionStorage
  *
  * Transitions are transient state — no Zustand for the in-memory machine,
- * but `reboot-required` writes through to `state/onboardingPersistedStore`
+ * but `reboot-required` writes through to `store/onboardingPersistedStore`
  * so it survives quit-and-relaunch.
  */
 export function OnboardingSurface({

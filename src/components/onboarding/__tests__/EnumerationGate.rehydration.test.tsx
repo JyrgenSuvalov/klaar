@@ -33,7 +33,7 @@ vi.mock("../OnboardingErrorBoundary", () => ({
   ),
 }));
 
-vi.mock("../UpdateAvailableBanner", () => ({
+vi.mock("@/components/updates/UpdateAvailableBanner", () => ({
   UpdateAvailableBanner: () => null,
 }));
 

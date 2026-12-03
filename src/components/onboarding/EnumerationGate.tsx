@@ -4,7 +4,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getVersion } from "@tauri-apps/api/app";
 import { OnboardingSurface } from "./OnboardingSurface";
 import { OnboardingErrorBoundary } from "./OnboardingErrorBoundary";
-import { UpdateAvailableBanner } from "./UpdateAvailableBanner";
+import { UpdateAvailableBanner } from "@/components/updates/UpdateAvailableBanner";
 import { isOlderThan } from "@/lib/semver";
 import {
   clearPersistedScreen,
@@ -17,7 +17,7 @@ import { reportFrontendError } from "@/lib/reportFrontendError";
 import {
   getPendingPostInstallApps,
   getRebootPending,
-} from "@/state/onboardingPersistedStore";
+} from "@/store/onboardingPersistedStore";
 import type { OnboardingScreen } from "./types";
 
 interface Props {
