@@ -11,10 +11,8 @@ import { AboutDialog } from "./components/AboutDialog";
 import { AppErrorBoundary } from "./components/AppErrorBoundary";
 import { UpdateResultDialog } from "./components/updates/UpdateResultDialog";
 import { useAboutStore } from "./store/aboutStore";
-import {
-  UPDATE_CHECK_ENABLED,
-  type UpdateStatus,
-} from "./lib/updateCheck";
+import type { UpdateStatus } from "./generated/ipc/UpdateStatus";
+import { UPDATE_CHECK_ENABLED } from "./lib/updateCheck";
 import { useUpdateResultDialogStore } from "./store/updateResultDialogStore";
 import "./index.css";
 

@@ -277,6 +277,7 @@ pub fn get_meters(handle: State<'_, EngineHandle>) -> MeterData {
 
 /// Response for the `get_spectrum` IPC command.
 #[derive(Debug, Clone, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SpectrumData {
     /// 256 smoothed dB values, each in [DB_FLOOR, 0.0] (currently [-80.0, 0.0]).
     pub bins: Vec<f32>,
@@ -718,6 +719,7 @@ pub fn set_bypass(
 /// EQ band data from the frontend. `filter_type` deserialises strictly:
 /// an unknown or internal name fails the call before anything is written.
 #[derive(Debug, serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct EqBandUpdate {
     pub enabled: bool,
@@ -1008,6 +1010,7 @@ pub async fn restore_session<R: Runtime>(
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RestoreSessionResult {
     pub settings: AppSettings,

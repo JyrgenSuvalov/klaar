@@ -18,6 +18,7 @@ use uuid::Uuid;
 // a profile file gets its `Default`, which comes from `dsp::param_table`.
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", default)]
 pub struct NoiseGateParams {
     pub threshold: f32,
@@ -40,6 +41,7 @@ impl Default for NoiseGateParams {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", default)]
 pub struct EqBandData {
     pub enabled: bool,
@@ -64,6 +66,7 @@ impl Default for EqBandData {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", default)]
 pub struct EqParams {
     pub bands: Vec<EqBandData>,
@@ -84,6 +87,7 @@ impl Default for EqParams {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", default)]
 pub struct DeEsserParams {
     pub frequency: f32,
@@ -113,6 +117,7 @@ impl Default for DeEsserParams {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", default)]
 pub struct CompressorParams {
     pub threshold: f32,
@@ -137,6 +142,7 @@ impl Default for CompressorParams {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", default)]
 pub struct LimiterParams {
     pub ceiling: f32,
@@ -190,6 +196,7 @@ pub const CURRENT_PROFILE_VERSION: u32 = 2;
 
 /// Lightweight summary for listing profiles without loading full data.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileSummary {
     pub id: String,
@@ -213,6 +220,7 @@ impl From<&Profile> for ProfileSummary {
 
 /// A complete snapshot of all DSP parameters — used for profile save/load.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct AllDspParams {
     pub noise_gate: NoiseGateParams,

@@ -9,6 +9,8 @@ mod device_monitor;
 mod dsp;
 mod engine_error;
 mod engine_state;
+#[cfg(test)]
+mod ipc_types;
 mod logging;
 mod macos_permissions;
 pub mod profile_manager;

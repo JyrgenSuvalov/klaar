@@ -124,10 +124,10 @@ const USER_AGENT: &str = "klaar-app-update-check (eu.jyrkki.Klaar)";
 // State machine
 // ────────────────────────────────────────────────────────────────────────────
 
-/// Tagged enum mirrored 1:1 by the TypeScript `UpdateStatus` type. The
-/// `kind` discriminator is `snake_case` so JS callers can `switch` on
-/// string literals.
+/// Update-check state as the frontend sees it. The `kind` discriminator is
+/// `snake_case` so JS callers can `switch` on string literals.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum UpdateStatus {
     Idle,
@@ -144,6 +144,7 @@ pub enum UpdateStatus {
 /// surfacing — e.g. `RateLimited` is silent in the banner, but the tray
 /// reflects it during a manual check.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorKind {
     /// Connection refused, DNS failure, TLS error, timeout.

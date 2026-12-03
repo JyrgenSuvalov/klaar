@@ -15,6 +15,7 @@ use std::sync::Mutex;
 /// carrying keys this build doesn't know still loads instead of falling
 /// back to defaults. Don't add `deny_unknown_fields`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
     #[serde(default)]

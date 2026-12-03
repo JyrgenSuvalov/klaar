@@ -13,7 +13,8 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 
 import { invoke } from "@tauri-apps/api/core";
-import { useEngineStore, type AudioDevice } from "./engineStore";
+import type { AudioDevice } from "@/generated/ipc/AudioDevice";
+import { useEngineStore } from "./engineStore";
 
 const usbMic: AudioDevice = { id: "usb-mic", name: "USB Mic", sampleRate: 48000, channels: 1 };
 const driver: AudioDevice = { id: "klaar", name: "Klaar", sampleRate: 48000, channels: 2 };

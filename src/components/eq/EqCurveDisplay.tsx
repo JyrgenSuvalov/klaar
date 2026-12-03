@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { combinedMagnitudeResponse, engineSampleRate, logSpacedFreqs } from "@/lib/eqMath";
+import type { SpectrumData } from "@/generated/ipc/SpectrumData";
 import type { EqBand } from "@/store/dspStore";
 import { EQ_BAND_RANGES } from "@/lib/dspParams";
 import { useEngineStore } from "@/store/engineStore";
@@ -485,7 +486,7 @@ export function EqCurveDisplay({
       const now = timestamp ?? performance.now();
       if (now - lastSpectrumPollRef.current >= SPECTRUM_POLL_INTERVAL_MS) {
         lastSpectrumPollRef.current = now;
-        invoke<{ bins: number[] }>("get_spectrum")
+        invoke<SpectrumData>("get_spectrum")
           .then((data) => {
             if (data?.bins?.length === SPECTRUM_BANDS) {
               const prev = spectrumRef.current;

@@ -17,7 +17,7 @@
 
 import { create } from "zustand";
 
-import type { UpdateStatus } from "@/lib/updateCheck";
+import type { UpdateStatus } from "@/generated/ipc/UpdateStatus";
 
 /**
  * Terminal `UpdateStatus` variants that can appear as a payload. The

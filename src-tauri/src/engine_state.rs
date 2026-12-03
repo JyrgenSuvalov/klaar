@@ -165,6 +165,7 @@ impl Default for AudioEngineState {
 
 /// Data transfer object for the `get_meters` IPC command.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct MeterData {
     /// Input peak in dBFS (range: -96 .. 0)

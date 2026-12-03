@@ -31,6 +31,7 @@ pub const MUTE_CHANGED_EVENT: &str = "klaar://mute-changed";
 /// JSON payload for [`MUTE_CHANGED_EVENT`]. The `muted` field is the post-
 /// change boolean — `true` = silenced.
 #[derive(Debug, Clone, Copy, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct MuteChangedPayload {
     pub muted: bool,
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { FilterType } from "@/store/dspStore";
-import type { AudioDevice } from "@/store/engineStore";
+import type { AudioDevice } from "@/generated/ipc/AudioDevice";
 import {
   FALLBACK_SAMPLE_RATE,
   combinedMagnitudeResponse,

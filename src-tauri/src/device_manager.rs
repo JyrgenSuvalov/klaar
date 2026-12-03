@@ -23,11 +23,10 @@ use serde::{Deserialize, Serialize};
 use std::mem;
 use std::ptr;
 
-/// Represents an audio device exposed to the frontend.
-///
-/// Field names follow camelCase for JSON serialisation (`sampleRate`),
-/// matching the TypeScript `AudioDevice` interface.
+/// An audio device as the frontend sees it. Fields are camelCase on the
+/// wire (`sampleRate`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct AudioDevice {
     /// CoreAudio device UID (unique, stable across reboots). Serialised as `"id"`.

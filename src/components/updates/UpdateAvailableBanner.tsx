@@ -1,11 +1,7 @@
 import { useEffect, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import {
-  UPDATE_CHECK_ENABLED,
-  getUpdateStatus,
-  subscribeUpdateStatus,
-  type UpdateStatus,
-} from "@/lib/updateCheck";
+import type { UpdateStatus } from "@/generated/ipc/UpdateStatus";
+import { UPDATE_CHECK_ENABLED, getUpdateStatus, subscribeUpdateStatus } from "@/lib/updateCheck";
 import { useDismissedUpdateTagsStore } from "@/store/dismissedUpdateTagsStore";
 import { a11y } from "@/i18n/a11yStrings";
 

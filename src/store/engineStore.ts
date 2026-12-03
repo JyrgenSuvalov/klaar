@@ -1,42 +1,12 @@
 import { create } from "zustand";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { AppSettings } from "@/generated/ipc/AppSettings";
+import type { AudioDevice } from "@/generated/ipc/AudioDevice";
+import type { MeterData } from "@/generated/ipc/MeterData";
+import type { MuteChangedPayload } from "@/generated/ipc/MuteChangedPayload";
 
 // ── Types ──────────────────────────────────────────────────────────────────
-
-export interface AudioDevice {
-  id: string;
-  name: string;
-  sampleRate: number;
-  channels: number;
-}
-
-export interface MeterData {
-  inputLevel: number;
-  outputLevel: number;
-  gateReduction: number;
-  deEsserReduction: number;
-  /**
-   * De-esser sidechain (post-bandpass) peak level in dBFS, range [-96, 0]
-   * as published by the backend. The DeEsserPanel renders this against a
-   * narrower display floor (-60 dB) because real-speech sidechain
-   * readings live in the -10 to -50 range — see `DeEsserPanel.tsx`.
-   * Smoothed with the same level-meter envelope as `inputLevel` /
-   * `outputLevel`. Published every buffer by the audio thread, even when
-   * the de-esser is bypassed.
-   */
-  deEsserSidechainDb: number;
-  compressorReduction: number;
-  limiterReduction: number;
-}
-
-/**
- * An engine-start failure as the backend sends it (Rust `EngineError` in
- * `src-tauri/src/engine_error.rs`). Read it with `toEngineError`.
- */
-export type EngineErrorPayload =
-  | { kind: "sample_rate_mismatch" | "generic"; message: string }
-  | { kind: "microphone_permission_denied" | "microphone_permission_denied_persistent" | "driver_missing" };
 
 export type EngineError =
   | { type: "sample_rate_mismatch"; message: string }
@@ -458,7 +428,7 @@ export const useEngineStore = create<EngineState & EngineActions>((set, get) => 
       // fails to start, and rejects an unknown device without saving it.
       // Mirror whatever it kept so a later reconnect retries the same mic.
       try {
-        const settings = await invoke<{ inputDeviceId: string | null }>("get_settings");
+        const settings = await invoke<AppSettings>("get_settings");
         set({ selectedInputUid: settings.inputDeviceId });
       } catch (settingsErr) {
         console.warn("[Klaar] get_settings after failed selection:", settingsErr);
@@ -628,7 +598,7 @@ export const useEngineStore = create<EngineState & EngineActions>((set, get) => 
     // on every toggle / set / hotkey fire, so the UI mirror only needs the
     // listener — no polling. We also fetch the initial state once here so a
     // window reopen after a hotkey-driven mute starts in the right state.
-    const unlistenMute = await listen<{ muted: boolean }>(
+    const unlistenMute = await listen<MuteChangedPayload>(
       "klaar://mute-changed",
       (event) => {
         set({ muted: !!event.payload?.muted });

@@ -20,6 +20,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { UpdateStatus } from "@/generated/ipc/UpdateStatus";
 
 /**
  * Compile-time mirror of Rust `update_check::ENABLED`. Frontend short-circuits
@@ -30,20 +31,6 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
  * is flipped in Rust, flip this too in the same commit.
  */
 export const UPDATE_CHECK_ENABLED: boolean = true;
-
-/**
- * Tagged union mirroring the Rust `UpdateStatus` enum. `kind` is the
- * `#[serde(tag = "kind")]` discriminator; the per-variant fields use snake
- * case to match `serde(rename_all = "snake_case")`.
- */
-export type UpdateStatus =
-  | { kind: "idle" }
-  | { kind: "checking"; manual: boolean }
-  | { kind: "up_to_date"; checked_at: string }
-  | { kind: "available"; tag: string; url: string; checked_at: string }
-  | { kind: "error"; error: ErrorKind; checked_at: string };
-
-export type ErrorKind = "network" | "rate_limited" | "parse";
 
 /** Tauri event channel name; mirrors `update_check::UPDATE_STATUS_EVENT`. */
 export const UPDATE_STATUS_EVENT = "update_status";

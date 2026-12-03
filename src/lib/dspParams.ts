@@ -6,72 +6,40 @@
  * keeps current. Edit the Rust table, never the JSON.
  */
 import table from "@/generated/dsp-params.json";
+import type { AllDspParams } from "@/generated/ipc/AllDspParams";
+import type { DeEsserParams } from "@/generated/ipc/DeEsserParams";
+import type { EqBandData } from "@/generated/ipc/EqBandData";
+import type { FilterType } from "@/generated/ipc/FilterType";
 
-// ── State types (camelCase IPC shape) ──────────────────────────────────────
+// ── State types ────────────────────────────────────────────────────────────
+//
+// The profile shape (`AllDspParams`) is generated from the Rust types in
+// `src/generated/ipc/`. The store keeps it, except that the de-esser's
+// times use their `set_param` names (`attack`/`release`), not the profile's
+// (`attackMs`/`releaseMs`).
 
-export const FILTER_TYPES = [
-  "bell",
-  "highPass",
-  "lowPass",
-  "highShelf",
-  "lowShelf",
-  "highPass48",
-  "lowPass48",
-] as const;
+/** Every filter type; a `Record` so a type added in Rust must be listed. */
+const FILTER_TYPES: Record<FilterType, true> = {
+  bell: true,
+  highPass: true,
+  lowPass: true,
+  highShelf: true,
+  lowShelf: true,
+  highPass48: true,
+  lowPass48: true,
+};
 
-export type FilterType = (typeof FILTER_TYPES)[number];
+export type { FilterType };
 
-export interface EqBand {
-  enabled: boolean;
-  filterType: FilterType;
-  frequency: number;
-  gain: number;
-  q: number;
-}
+export type EqBand = EqBandData;
 
-export interface NoiseGateParams {
-  threshold: number;
+export interface DeEsserState extends Omit<DeEsserParams, "attackMs" | "releaseMs"> {
   attack: number;
   release: number;
-  range: number;
-  bypassed: boolean;
 }
 
-export interface EqParams {
-  bands: EqBand[];
-  bypassed: boolean;
-}
-
-export interface DeEsserParams {
-  frequency: number;
-  threshold: number;
-  ratio: number;
-  attack: number;
-  release: number;
-  bypassed: boolean;
-}
-
-export interface CompressorParams {
-  threshold: number;
-  ratio: number;
-  attack: number;
-  release: number;
-  makeupGain: number;
-  bypassed: boolean;
-}
-
-export interface LimiterParams {
-  ceiling: number;
-  release: number;
-  bypassed: boolean;
-}
-
-export interface DspState {
-  noiseGate: NoiseGateParams;
-  eq: EqParams;
-  deEsser: DeEsserParams;
-  compressor: CompressorParams;
-  limiter: LimiterParams;
+export interface DspState extends Omit<AllDspParams, "deEsser"> {
+  deEsser: DeEsserState;
 }
 
 export type EffectName = keyof DspState;
@@ -104,7 +72,7 @@ export const PARAM_RANGES: ParamTable = table.effects;
 export const EQ_BAND_RANGES: Record<EqBandParam, ParamRange> = table.eqBand;
 
 function asFilterType(name: string): FilterType {
-  const known = FILTER_TYPES.find((t) => t === name);
+  const known = (Object.keys(FILTER_TYPES) as FilterType[]).find((t) => t === name);
   if (!known) throw new Error(`dsp-params.json: unknown filter type "${name}"`);
   return known;
 }

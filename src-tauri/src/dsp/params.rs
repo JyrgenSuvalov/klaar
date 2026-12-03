@@ -22,6 +22,7 @@ use crate::profile_manager::{AllDspParams, EqBandData};
 /// files read it through [`FilterType::deserialize_or_bell`], so an unknown
 /// name loads as `Bell`; IPC reads it strictly, so `set_eq_band` rejects one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 #[repr(u8)]
 pub enum FilterType {
@@ -32,8 +33,8 @@ pub enum FilterType {
     HighShelf = 3,
     LowShelf = 4,
     /// RBJ BPF — passes a band around the centre, rejects low and high frequencies.
-    /// Used internally by the de-esser sidechain. Skipped by serde: no
-    /// profile or IPC call can name it.
+    /// Used internally by the de-esser sidechain. Skipped by serde (and so by
+    /// the generated TypeScript type): no profile or IPC call can name it.
     #[serde(skip)]
     BandPass = 5,
     /// 48 dB/oct high-pass (8th-order Butterworth — 4 cascaded biquad stages).

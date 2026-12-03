@@ -8,12 +8,8 @@ vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn().mockResolvedValue(() => {}),
 }));
 
-import {
-  useEngineStore,
-  _resetSmoothingForTest,
-  _isMeterPollingForTest,
-  type MeterData,
-} from "./engineStore";
+import type { MeterData } from "@/generated/ipc/MeterData";
+import { useEngineStore, _resetSmoothingForTest, _isMeterPollingForTest } from "./engineStore";
 import { invoke } from "@tauri-apps/api/core";
 
 // ── Meter polling ─────────────────────────────────────────────────────────────
