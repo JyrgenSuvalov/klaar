@@ -1,12 +1,14 @@
 /// Feed-forward compressor with log-domain gain computation.
 ///
 /// Topology (Giannoulis, Massberg & Reiss, JAES 2012, eq. 16):
-///   1. Peak-hold envelope detector on |input|: instantaneous on rising peaks,
+///   1. Peak envelope detector on |input|: instantaneous on rising peaks,
 ///      fast fixed exponential decay between them (`ENVELOPE_RELEASE_MS`, or
-///      the user release if that is shorter). Holds the level across the
-///      troughs of a waveform, so the gain computer sees the peak level
-///      rather than raw |x|; the decay is kept short so it adds little to
-///      the release set by the user.
+///      the user release if that is shorter). The decay is kept short so it
+///      adds little to the release set by the user. The trade-off: it only
+///      partly bridges the troughs of a waveform, so below ~100 Hz the level
+///      sags between peaks and the gain ripples at audio rate (about
+///      0.1–0.4 dB peak-to-peak at 30–60 Hz with default times, ~0.5 dB
+///      with fast attack/release).
 ///   2. Convert envelope to dB → static gain computer:
 ///      gain_reduction_dB = -(level_dB - threshold_dB) * (1 - 1/ratio)
 ///   3. Smoothed branching peak detector on `gain_reduction_db` (attack when
@@ -19,7 +21,7 @@ use crate::dsp::params::DspParams;
 use crate::dsp::biquad::sanitise;
 use crate::dsp::AudioProcessor;
 
-/// Release of the peak-hold envelope detector. Short so the audible release
+/// Release of the peak envelope detector. Short so the audible release
 /// comes from the gain smoother alone (matches the limiter's detector).
 const ENVELOPE_RELEASE_MS: f32 = 5.0;
 
@@ -76,7 +78,7 @@ impl AudioProcessor for Compressor {
         for s in buffer.iter_mut() {
             let x = sanitise(*s);
 
-            // ── Peak-hold envelope detector ────────────────────────────────
+            // ── Peak envelope detector ─────────────────────────────────────
             // Instantaneous on rising peaks; fast exponential decay between them.
             let abs_x = x.abs();
             self.envelope = abs_x.max(self.envelope * env_release_coeff);
@@ -394,7 +396,8 @@ mod tests {
     fn low_frequency_gain_ripple_stays_small_at_default_times() {
         // The detector's short decay lets the level dip between waveform
         // peaks; at default attack/release the gain smoother must keep the
-        // resulting gain modulation on a 100 Hz tone well under 0.1 dB.
+        // resulting gain modulation on a 100 Hz tone under 0.1 dB. Lower
+        // tones ripple more (see the header).
         let mut comp = make_comp(-20.0, 4.0, 10.0, 100.0, 0.0);
         let amp = db_to_linear(-6.0);
         let mut warmup = sine_signal(100.0, amp, 48000, SR);
