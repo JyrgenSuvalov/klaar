@@ -31,7 +31,7 @@ use commands::mute::{get_hotkey_warning, get_mute_state, toggle_mute};
 use commands::system::{
     collect_coreaudio_diagnostics, get_app_version, get_boot_timestamp,
     get_microphone_authorization_status, get_min_driver_version, open_privacy_microphone_settings,
-    read_onboarding_state, report_frontend_error, request_reboot, restart_mac,
+    read_onboarding_state, report_frontend_error, request_reboot,
     seed_reboot_pending_from_disk, set_reboot_pending, write_onboarding_state,
 };
 use update_check::{check_for_app_update, get_update_status};
@@ -513,7 +513,6 @@ pub fn run() {
             get_bundled_driver_version,
             install_driver,
             // System / diagnostics / update cache
-            restart_mac,
             collect_coreaudio_diagnostics,
             check_for_app_update,
             get_update_status,

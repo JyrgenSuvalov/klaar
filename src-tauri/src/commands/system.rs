@@ -17,41 +17,7 @@ use crate::commands::EngineHandle;
 use crate::constants::MIN_DRIVER_VERSION;
 
 // ────────────────────────────────────────────────────────────────────────────
-// restart_mac
-// ────────────────────────────────────────────────────────────────────────────
-
-/// Trigger a system restart via AppleScript. Used by the driver-load-pending
-/// fallback dialog when the user clicks **Restart Now**.
-///
-/// The `«event aevtrrst»` four-character code is the classic `loginwindow`
-/// restart event. Apple has kept it working but it's documented-but-unofficial
-/// — if it ever breaks, the frontend falls back to a toast instructing the
-/// user to restart from the Apple menu.
-#[tauri::command]
-pub async fn restart_mac() -> Result<(), String> {
-    let output = tokio::task::spawn_blocking(|| {
-        Command::new("osascript")
-            .arg("-e")
-            .arg(r#"tell application "loginwindow" to «event aevtrrst»"#)
-            .output()
-    })
-    .await
-    .map_err(|e| format!("osascript task join failed: {e}"))?
-    .map_err(|e| format!("osascript spawn failed: {e}"))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(if stderr.is_empty() {
-            format!("osascript exited {}", output.status.code().unwrap_or(-1))
-        } else {
-            stderr
-        });
-    }
-    Ok(())
-}
-
-// ────────────────────────────────────────────────────────────────────────────
-// request_reboot — invoked from the `reboot-required` onboarding screen
+// request_reboot — the onboarding screens' reboot buttons
 // ────────────────────────────────────────────────────────────────────────────
 
 /// Structured error returned by `request_reboot`. Mirrors the shape of
@@ -67,11 +33,11 @@ pub enum RebootError {
 }
 
 /// Initiate a graceful system reboot via `System Events`. Used by the
-/// `reboot-required` onboarding screen's **Reboot Now** button.
+/// onboarding screens' reboot buttons (reboot-required, driver-load
+/// fallback).
 ///
-/// Unlike [`restart_mac`] (which uses the `loginwindow` `aevtrrst` event),
-/// this routes through `System Events`, which presents the standard macOS
-/// reboot confirmation dialog and gives other apps a chance to save state.
+/// `System Events` presents the standard macOS reboot confirmation dialog
+/// and gives other apps a chance to save state.
 /// No admin password is required — `System Events` runs in the user context.
 #[tauri::command]
 pub async fn request_reboot() -> Result<(), RebootError> {
