@@ -264,6 +264,10 @@ export function EqCurveDisplay({
   // Spectrum data — polled at ~30 fps, stays in a ref (no React re-renders)
   const spectrumRef = useRef<number[]>(new Array<number>(SPECTRUM_BANDS).fill(SPECTRUM_DB_FLOOR));
   const lastSpectrumPollRef = useRef<number>(0);
+  // Set when anything the canvas shows has changed. The RAF loop keeps
+  // ticking to poll the spectrum, but only repaints when this is set, so
+  // unchanged frames (silence, idle bands) cost no canvas work.
+  const dirtyRef = useRef(true);
 
   // Drag state
   const [draggingBand, setDraggingBand] = useState<number | null>(null);
@@ -285,6 +289,7 @@ export function EqCurveDisplay({
     sampleRateRef.current = sampleRate;
     const freqs = logSpacedFreqs(FREQ_MIN, FREQ_MAX, CURVE_POINTS);
     magnitudesRef.current = combinedMagnitudeResponse(bands, freqs, sampleRate);
+    dirtyRef.current = true;
   }, [bands, sampleRate]);
 
   // ── Drawing ──────────────────────────────────────────────────────────────
@@ -325,27 +330,12 @@ export function EqCurveDisplay({
     );
     const curveRgb = parseColorToRgb(eqCurveSolid) ?? { r: 96, g: 165, b: 250 };
 
-    const draw = (timestamp?: number) => {
+    const paint = () => {
       ctx.clearRect(0, 0, w, h);
 
       // Background — driven by `--color-eq-bg`, resolved above.
       ctx.fillStyle = eqBg;
       ctx.fillRect(0, 0, w, h);
-
-      // ── Spectrum poll (fire-and-forget, ~30 fps) ────────────────────────
-      const now = timestamp ?? performance.now();
-      if (now - lastSpectrumPollRef.current >= SPECTRUM_POLL_INTERVAL_MS) {
-        lastSpectrumPollRef.current = now;
-        invoke<{ bins: number[] }>("get_spectrum")
-          .then((data) => {
-            if (data?.bins?.length === SPECTRUM_BANDS) {
-              spectrumRef.current = data.bins;
-            }
-          })
-          .catch(() => {
-            // Silently ignore — spectrum is non-critical
-          });
-      }
 
       // ── Spectrum fill (behind grid, behind EQ curve) ────────────────────
       drawSpectrum(ctx, spectrumRef.current, w, h, curveRgb);
@@ -485,6 +475,35 @@ export function EqCurveDisplay({
         ctx.textBaseline = "middle";
         ctx.fillText(String(bi + 1), x, y);
         ctx.textBaseline = "alphabetic";
+      }
+    };
+
+    // Canvas setup (size, colours, drag highlight) invalidates the image.
+    dirtyRef.current = true;
+
+    const draw = (timestamp?: number) => {
+      // ── Spectrum poll (fire-and-forget, ~30 fps) ────────────────────────
+      const now = timestamp ?? performance.now();
+      if (now - lastSpectrumPollRef.current >= SPECTRUM_POLL_INTERVAL_MS) {
+        lastSpectrumPollRef.current = now;
+        invoke<{ bins: number[] }>("get_spectrum")
+          .then((data) => {
+            if (data?.bins?.length === SPECTRUM_BANDS) {
+              const prev = spectrumRef.current;
+              if (data.bins.some((v, i) => v !== prev[i])) {
+                spectrumRef.current = data.bins;
+                dirtyRef.current = true;
+              }
+            }
+          })
+          .catch(() => {
+            // Silently ignore — spectrum is non-critical
+          });
+      }
+
+      if (dirtyRef.current) {
+        dirtyRef.current = false;
+        paint();
       }
 
       // Only schedule next frame if the window is still visible
