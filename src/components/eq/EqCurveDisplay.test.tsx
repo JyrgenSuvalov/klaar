@@ -43,9 +43,9 @@ describe("EqCurveDisplay sample rate", () => {
 
     act(() => {
       useEngineStore.setState({
-        inputDevices: [{ id: "usb", name: "USB Interface", sampleRate: 96000, channels: 2 }],
+        inputDevices: [{ id: "usb", name: "USB Interface", sampleRate: 48000, channels: 2 }],
       });
     });
-    expect(spy).toHaveBeenLastCalledWith(FILLER_BANDS, expect.any(Array), 96000);
+    expect(spy).toHaveBeenLastCalledWith(FILLER_BANDS, expect.any(Array), 48000);
   });
 });

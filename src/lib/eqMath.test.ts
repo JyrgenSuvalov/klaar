@@ -139,15 +139,35 @@ describe("engineSampleRate", () => {
     { id: "builtin", name: "MacBook Pro Microphone", sampleRate: 48000, channels: 1 },
     { id: "usb", name: "USB Interface", sampleRate: 44100, channels: 2 },
     { id: "broken", name: "Unreadable", sampleRate: 0, channels: 1 },
+    { id: "headset", name: "Bluetooth Headset", sampleRate: 16000, channels: 1 },
+    { id: "studio", name: "Studio Interface", sampleRate: 96000, channels: 2 },
   ];
 
   it("uses the selected input device's rate", () => {
     expect(engineSampleRate(devices, "usb")).toBe(44100);
+    expect(engineSampleRate(devices, "builtin")).toBe(48000);
+  });
+
+  it("falls back for rates the engine can't run at", () => {
+    expect(engineSampleRate(devices, "headset")).toBe(FALLBACK_SAMPLE_RATE);
+    expect(engineSampleRate(devices, "studio")).toBe(FALLBACK_SAMPLE_RATE);
   });
 
   it("falls back when nothing is selected, the device is gone, or its rate is unknown", () => {
     expect(engineSampleRate(devices, null)).toBe(FALLBACK_SAMPLE_RATE);
     expect(engineSampleRate(devices, "unplugged")).toBe(FALLBACK_SAMPLE_RATE);
     expect(engineSampleRate(devices, "broken")).toBe(FALLBACK_SAMPLE_RATE);
+  });
+});
+
+describe("eqMath above Nyquist", () => {
+  it("holds the Nyquist-edge value instead of mirroring the response", () => {
+    // At 16 kHz a +6 dB shelf at 4 kHz would mirror back towards 0 dB at
+    // 12–16 kHz if evaluated past fs/2.
+    const band = { enabled: true, filterType: "highShelf" as const, frequency: 4000, gain: 6, q: 0.707 };
+    const [edge, above, farAbove] = combinedMagnitudeResponse([band], [16000 * 0.499, 12000, 16000], 16000);
+    expect(edge).toBeGreaterThan(5.5);
+    expect(above).toBeCloseTo(edge, 9);
+    expect(farAbove).toBeCloseTo(edge, 9);
   });
 });

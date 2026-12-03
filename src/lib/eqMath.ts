@@ -27,6 +27,13 @@ const BUTTERWORTH_8TH_ORDER_QS = [0.5098, 0.6013, 0.8999, 2.5628] as const;
 /** Reference Q for Butterworth normalisation (1/√2). */
 const BUTTERWORTH_REF_Q = Math.SQRT1_2;
 
+/**
+ * Highest usable fraction of the sample rate, as in `Coeffs::compute`.
+ * Also caps where responses are evaluated, since above Nyquist |H(e^jω)| is
+ * a mirror image of the response below it.
+ */
+const NYQUIST_LIMIT = 0.499;
+
 /** Returns the base filter type for coefficient computation. */
 function baseFilterType(ft: FilterType): FilterType {
   if (ft === "highPass48") return "highPass";
@@ -60,7 +67,7 @@ export function computeCoeffs(
 ): BiquadCoeffs {
   // Same degenerate-input guards as the Rust side: keep the corner below
   // Nyquist and Q strictly positive so alpha stays finite.
-  const freq = Math.min(Math.max(frequency, 1), sampleRate * 0.499);
+  const freq = Math.min(Math.max(frequency, 1), sampleRate * NYQUIST_LIMIT);
   const qSafe = Math.max(q, 0.001);
 
   const w0 = (2 * Math.PI * freq) / sampleRate;
@@ -158,7 +165,10 @@ export function magnitudeResponseAtFreq(
   sampleRate: number,
 ): number {
   const { b0, b1, b2, a0, a1, a2 } = coeffs;
-  const w = (2 * Math.PI * frequency) / sampleRate;
+  // Points past Nyquist (a display axis wider than fs/2) take the value at
+  // the Nyquist edge instead of the mirrored response.
+  const f = Math.min(frequency, sampleRate * NYQUIST_LIMIT);
+  const w = (2 * Math.PI * f) / sampleRate;
   const cos1 = Math.cos(w);
   const cos2 = Math.cos(2 * w);
   const sin1 = Math.sin(w);
@@ -259,21 +269,29 @@ export function combinedMagnitudeResponse(
 
 // ── Sample rate ────────────────────────────────────────────────────────────
 
-/** Rate the curve is evaluated at until the engine's rate is known. */
+/** Rate the curve is evaluated at when the engine's rate isn't known. */
 export const FALLBACK_SAMPLE_RATE = 48000;
 
 /**
+ * Rates the engine can run at. Output is always the Klaar driver, which only
+ * offers these (`driver/src/constants.rs` `SUPPORTED_SAMPLE_RATES`), and the
+ * engine refuses to start when input and output rates differ.
+ */
+const ENGINE_SAMPLE_RATES: readonly number[] = [44100, 48000];
+
+/**
  * Sample rate the engine processes at, for evaluating the curve. The engine
- * runs at the selected input device's nominal rate (it refuses to start when
- * input and output rates differ), and the device list is re-read whenever a
- * device's rate changes, so the selected device's reported rate tracks the
- * engine's. Falls back to 48 kHz when no device is selected or its rate is
- * unknown.
+ * runs at the selected input device's nominal rate, and the device list is
+ * re-read whenever a device's rate changes, so the selected device's reported
+ * rate tracks the engine's. A rate the engine can't run at (e.g. a Bluetooth
+ * headset in hands-free mode at 16 kHz) means the engine is stopped or about
+ * to be, so the curve falls back to 48 kHz then, as it does when no device is
+ * selected.
  */
 export function engineSampleRate(
   inputDevices: readonly AudioDevice[],
   selectedInputUid: string | null,
 ): number {
-  const rate = inputDevices.find((d) => d.id === selectedInputUid)?.sampleRate ?? 0;
-  return Number.isFinite(rate) && rate > 0 ? rate : FALLBACK_SAMPLE_RATE;
+  const rate = inputDevices.find((d) => d.id === selectedInputUid)?.sampleRate;
+  return rate !== undefined && ENGINE_SAMPLE_RATES.includes(rate) ? rate : FALLBACK_SAMPLE_RATE;
 }
