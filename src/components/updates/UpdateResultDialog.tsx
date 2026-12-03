@@ -40,11 +40,11 @@ import {
 } from "@/components/ui/dialog";
 import { ModalButton } from "@/components/onboarding/ModalShell";
 import type { ErrorKind } from "@/lib/updateCheck";
-import { useAboutStore } from "@/state/aboutStore";
+import { useAboutStore } from "@/store/aboutStore";
 import {
   useUpdateResultDialogStore,
   type UpdateManualResultPayload,
-} from "@/state/updateResultDialogStore";
+} from "@/store/updateResultDialogStore";
 
 /**
  * Auto-dismiss timeout for `up_to_date` and `error` payloads. Matches the
@@ -81,13 +81,6 @@ function errorCopy(kind: ErrorKind): DialogCopy {
         title: "Update check failed",
         body: "Couldn't parse the latest release info. Please report this.",
       };
-    case "disabled":
-      // Defensive — the kill-switch path never fires `update_manual_result`,
-      // but we keep the branch exhaustive so the type system enforces it.
-      return {
-        title: "Update check disabled",
-        body: "Update checks are disabled in this build.",
-      };
   }
 }
 
@@ -120,9 +113,8 @@ function copyFor(
 export function UpdateResultDialog() {
   const payload = useUpdateResultDialogStore((s) => s.payload);
   const dismiss = useUpdateResultDialogStore((s) => s.dismiss);
-  // Reuse the version cached by the About dialog (see `aboutStore.ts`).
-  // We deliberately do NOT issue our own `get_app_version` IPC — the spec
-  // says "use the existing version source".
+  // Reuse the version cached by the About dialog (see `aboutStore.ts`)
+  // rather than issuing a second `get_app_version` IPC.
   const version = useAboutStore((s) => s.version);
 
   // Auto-dismiss timer — keyed on payload identity so swaps reset it.

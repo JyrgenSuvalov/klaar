@@ -107,14 +107,10 @@ const SPECTRUM_DB_CEIL = 0;
 // Throttle spectrum polling to ~30 fps (every ~33 ms)
 const SPECTRUM_POLL_INTERVAL_MS = 33;
 
-// Note: an earlier revision of this file paired the canvas with an
-// `aria-live="polite"` text node that summarised the spectrum content
-// for screen-reader users ("Silence" / "Tonal signal" / "Broadband
-// activity"). It was removed during a11y manual QA: `aria-live` is
-// global, not focus-scoped, so VoiceOver announced the summary
-// continuously regardless of which control had focus, polluting the
-// experience even when the user was working in a different panel.
-// Ambient spectrum state is the wrong fit for a live region — SR users
+// No `aria-live` summary of the spectrum ("Silence" / "Tonal signal" /
+// …): live regions are global, not focus-scoped, so VoiceOver would
+// announce it continuously whichever control has focus. Ambient
+// spectrum state is the wrong fit for a live region — SR users
 // get signal-presence awareness from the input/output meters
 // (`role="meter"`), interruption-worthy events from the existing clip
 // and engine-error live regions, and full EQ editing from the per-band

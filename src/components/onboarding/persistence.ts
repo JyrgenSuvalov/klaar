@@ -16,7 +16,7 @@ import type { OnboardingScreen, InstallError } from "./types";
 
 export const STORAGE_KEY_ACTIVE_SCREEN = "klaar.onboarding.activeScreen";
 export const STORAGE_KEY_MOUNT_COUNT = "klaar.onboarding.mountCount";
-export const STORAGE_KEY_DEFERRED_DRIVER_UPDATE = "klaar.onboarding.deferredDriverUpdate";
+const STORAGE_KEY_DEFERRED_DRIVER_UPDATE = "klaar.onboarding.deferredDriverUpdate";
 
 const TERMINAL_KINDS = new Set<OnboardingScreen["kind"]>([
   "install-failure",
@@ -25,7 +25,6 @@ const TERMINAL_KINDS = new Set<OnboardingScreen["kind"]>([
 
 const ALL_KINDS = new Set<OnboardingScreen["kind"]>([
   "install-needed",
-  "installing",
   "post-install-apps",
   "load-pending",
   "install-failure",
@@ -35,10 +34,8 @@ const ALL_KINDS = new Set<OnboardingScreen["kind"]>([
   // entry claiming `reboot-required` is malformed and must be rejected.
 ]);
 
-// `RestartFailed` and `DeviceNotAppeared` were removed when `install_driver`
-// stopped touching `coreaudiod`. Storage entries from older builds claiming
-// those kinds now fail validation and are wiped — that is the intended
-// migration: the user lands on `install-needed` on next mount.
+// Any other error kind fails validation and the entry is wiped, so the
+// user lands on a freshly evaluated screen instead of an unknown error.
 const INSTALL_ERROR_KINDS = new Set<InstallError["kind"]>([
   "UserCancelled",
   "CopyFailed",
@@ -46,8 +43,8 @@ const INSTALL_ERROR_KINDS = new Set<InstallError["kind"]>([
 
 /**
  * Persist a terminal screen to sessionStorage. No-op for non-terminal
- * screens (`install-needed`, `installing`, `post-install-apps`,
- * `load-pending`) — they are recomputable from the gate's IPC checks.
+ * screens (`install-needed`, `post-install-apps`, `load-pending`) — they
+ * are recomputable from the gate's IPC checks.
  */
 export function persistScreen(screen: OnboardingScreen): void {
   if (!TERMINAL_KINDS.has(screen.kind)) return;

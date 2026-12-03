@@ -1,9 +1,7 @@
 import { useDspStore } from "@/store/dspStore";
-import { Knob } from "@/components/controls/Knob";
-import { knobRange } from "@/lib/dspParams";
 import { LiveGainReductionMeter, LiveMeter } from "@/components/controls/LiveMeters";
-import { BypassToggle } from "@/components/controls/BypassToggle";
 import { a11y } from "@/i18n/a11yStrings";
+import { EffectKnob, EffectPanel } from "./EffectPanel";
 
 // Display floor for the sidechain meter. The backend publishes
 // `deEsserSidechainDb` clamped to [-96, 0], but useful detector readings on
@@ -16,91 +14,39 @@ import { a11y } from "@/i18n/a11yStrings";
 const SIDECHAIN_FLOOR_DB = -60;
 
 export function DeEsserPanel() {
-  const deEsser = useDspStore((s) => s.deEsser);
-  const setParam = useDspStore((s) => s.setParam);
-  const setBypass = useDspStore((s) => s.setBypass);
+  const threshold = useDspStore((s) => s.deEsser.threshold);
 
   return (
-    <div
-      className={`effect-panel${deEsser.bypassed ? " bypassed" : ""}`}
-      role="region"
-      aria-label={a11y.panel.deEsser()}
-    >
-      <div className="panel-header">
-        <span className="panel-title">De-esser</span>
-        <BypassToggle
-          bypassed={deEsser.bypassed}
-          onToggle={(v) => setBypass("deEsser", v)}
-          label="De-esser"
+    <EffectPanel
+      effect="deEsser"
+      title="De-esser"
+      regionLabel={a11y.panel.deEsser()}
+      meter={
+        <LiveGainReductionMeter
+          meterKey="deEsserReduction"
+          maxReduction={12}
+          height={60}
+          showNumericReadout
+          ariaLabel="De-esser gain reduction"
         />
-      </div>
-
-      <div className="panel-controls">
-        <div className="knobs-row">
-          <Knob
-            label="Freq"
-            value={deEsser.frequency}
-            {...knobRange("deEsser", "frequency")}
-            scale="log"
-            onChange={(v) => setParam("deEsser", "frequency", v)}
-            disabled={deEsser.bypassed}
-          />
-          <Knob
-            label="Threshold"
-            value={deEsser.threshold}
-            {...knobRange("deEsser", "threshold")}
-            onChange={(v) => setParam("deEsser", "threshold", v)}
-            disabled={deEsser.bypassed}
-          />
-          {/* Sidechain meter beside Threshold so users can dial threshold
-              against the live sibilance envelope. Tick at the current
-              threshold value; clamped to the meter's display range. */}
-          <LiveMeter
-            meterKey="deEsserSidechainDb"
-            label="SC"
-            floor={SIDECHAIN_FLOOR_DB}
-            height={60}
-            tickDb={Math.max(SIDECHAIN_FLOOR_DB, Math.min(0, deEsser.threshold))}
-            ariaLabel="De-esser sidechain level"
-          />
-          <Knob
-            label="Ratio"
-            value={deEsser.ratio}
-            {...knobRange("deEsser", "ratio")}
-            step={0.1}
-            decimals={1}
-            onChange={(v) => setParam("deEsser", "ratio", v)}
-            disabled={deEsser.bypassed}
-          />
-          <Knob
-            label="Attack"
-            value={deEsser.attack}
-            {...knobRange("deEsser", "attack")}
-            scale="log"
-            decimals={1}
-            onChange={(v) => setParam("deEsser", "attack", v)}
-            disabled={deEsser.bypassed}
-          />
-          <Knob
-            label="Release"
-            value={deEsser.release}
-            {...knobRange("deEsser", "release")}
-            scale="log"
-            onChange={(v) => setParam("deEsser", "release", v)}
-            disabled={deEsser.bypassed}
-          />
-        </div>
-
-        <div className="gr-meter-container">
-          <LiveGainReductionMeter
-            meterKey="deEsserReduction"
-            maxReduction={12}
-            height={60}
-            showNumericReadout
-            ariaLabel="De-esser gain reduction"
-          />
-        </div>
-      </div>
-    </div>
+      }
+    >
+      <EffectKnob effect="deEsser" param="frequency" label="Freq" scale="log" />
+      <EffectKnob effect="deEsser" param="threshold" label="Threshold" />
+      {/* Sidechain meter beside Threshold so users can dial threshold
+          against the live sibilance envelope. Tick at the current
+          threshold value; clamped to the meter's display range. */}
+      <LiveMeter
+        meterKey="deEsserSidechainDb"
+        label="SC"
+        floor={SIDECHAIN_FLOOR_DB}
+        height={60}
+        tickDb={Math.max(SIDECHAIN_FLOOR_DB, Math.min(0, threshold))}
+        ariaLabel="De-esser sidechain level"
+      />
+      <EffectKnob effect="deEsser" param="ratio" label="Ratio" step={0.1} decimals={1} />
+      <EffectKnob effect="deEsser" param="attack" label="Attack" scale="log" decimals={1} />
+      <EffectKnob effect="deEsser" param="release" label="Release" scale="log" />
+    </EffectPanel>
   );
 }

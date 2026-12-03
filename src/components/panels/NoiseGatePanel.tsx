@@ -1,74 +1,26 @@
-import { useDspStore } from "@/store/dspStore";
-import { Knob } from "@/components/controls/Knob";
-import { knobRange } from "@/lib/dspParams";
 import { LiveGainReductionMeter } from "@/components/controls/LiveMeters";
-import { BypassToggle } from "@/components/controls/BypassToggle";
 import { a11y } from "@/i18n/a11yStrings";
+import { EffectKnob, EffectPanel } from "./EffectPanel";
 
 export function NoiseGatePanel() {
-  const gate = useDspStore((s) => s.noiseGate);
-  const setParam = useDspStore((s) => s.setParam);
-  const setBypass = useDspStore((s) => s.setBypass);
-
   return (
-    <div
-      className={`effect-panel${gate.bypassed ? " bypassed" : ""}`}
-      role="region"
-      aria-label={a11y.panel.noiseGate()}
-    >
-      {/* Panel header */}
-      <div className="panel-header">
-        <span className="panel-title">Noise Gate</span>
-        <BypassToggle
-          bypassed={gate.bypassed}
-          onToggle={(v) => setBypass("noiseGate", v)}
-          label="Noise Gate"
+    <EffectPanel
+      effect="noiseGate"
+      title="Noise Gate"
+      regionLabel={a11y.panel.noiseGate()}
+      meter={
+        <LiveGainReductionMeter
+          meterKey="gateReduction"
+          maxReduction={40}
+          height={60}
+          ariaLabel="Noise gate gain reduction"
         />
-      </div>
-
-      {/* Controls row */}
-      <div className="panel-controls">
-        <div className="knobs-row">
-          <Knob
-            label="Threshold"
-            value={gate.threshold}
-            {...knobRange("noiseGate", "threshold")}
-            onChange={(v) => setParam("noiseGate", "threshold", v)}
-            disabled={gate.bypassed}
-          />
-          <Knob
-            label="Attack"
-            value={gate.attack}
-            {...knobRange("noiseGate", "attack")}
-            onChange={(v) => setParam("noiseGate", "attack", v)}
-            disabled={gate.bypassed}
-          />
-          <Knob
-            label="Release"
-            value={gate.release}
-            {...knobRange("noiseGate", "release")}
-            onChange={(v) => setParam("noiseGate", "release", v)}
-            disabled={gate.bypassed}
-          />
-          <Knob
-            label="Range"
-            value={gate.range}
-            {...knobRange("noiseGate", "range")}
-            onChange={(v) => setParam("noiseGate", "range", v)}
-            disabled={gate.bypassed}
-          />
-        </div>
-
-        {/* Gain reduction meter */}
-        <div className="gr-meter-container">
-          <LiveGainReductionMeter
-            meterKey="gateReduction"
-            maxReduction={40}
-            height={60}
-            ariaLabel="Noise gate gain reduction"
-          />
-        </div>
-      </div>
-    </div>
+      }
+    >
+      <EffectKnob effect="noiseGate" param="threshold" label="Threshold" />
+      <EffectKnob effect="noiseGate" param="attack" label="Attack" />
+      <EffectKnob effect="noiseGate" param="release" label="Release" />
+      <EffectKnob effect="noiseGate" param="range" label="Range" />
+    </EffectPanel>
   );
 }

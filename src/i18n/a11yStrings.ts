@@ -1,8 +1,13 @@
-// Centralised a11y-string module.
+// Accessible names for controls whose visible text doesn't name them:
+// icon buttons, switches, selects, the EQ canvas, panel regions, and the
+// state-dependent mute / record / playback buttons.
 //
-// Every aria-label, aria-description, and sr-only text used by the app is
-// sourced from this module. Components import `a11y` and call the
-// corresponding accessor rather than hard-coding the string inline.
+// Not every accessible string comes from here. Labels that repeat visible
+// text or describe a single fixed element are written inline at the call
+// site: knobs fall back to their visible label, meters take an `ariaLabel`
+// prop ("Input level", "Compressor gain reduction", …), and the About
+// dialog's contact links and the clip alert carry their own text. Move a
+// string here when it needs interpolation or is shared between components.
 //
 // Why function-shaped accessors (not a flat string map):
 //   • Interpolation entries (e.g. "Band 3", "Compressor enabled") must be
@@ -12,8 +17,7 @@
 //     mechanical — replace the function bodies with calls into the
 //     framework, leave call sites untouched.
 //
-// Strings are English. There is no locale loader and no async — this is
-// prep for i18n, not i18n itself. See change `a11y-contrast-themes-zoom-i18n`.
+// Strings are English. There is no locale loader and no async.
 
 export const a11y = {
   // ── DSP chain panels ──────────────────────────────────────────────────

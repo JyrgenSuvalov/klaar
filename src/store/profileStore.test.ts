@@ -15,12 +15,9 @@ function restoreResult(overrides: Partial<RestoreSessionResult> = {}): RestoreSe
   return {
     settings: {
       inputDeviceId: "usb-mic",
-      outputDeviceId: null,
       activeProfileId: null,
       autoLaunch: false,
       processingEnabled: true,
-      sampleRate: 48000,
-      bufferSize: 256,
     },
     loadedProfileParams: null,
     warnings: [],

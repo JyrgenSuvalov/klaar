@@ -23,7 +23,7 @@ export interface MeterData {
    * readings live in the -10 to -50 range — see `DeEsserPanel.tsx`.
    * Smoothed with the same level-meter envelope as `inputLevel` /
    * `outputLevel`. Published every buffer by the audio thread, even when
-   * the de-esser is bypassed. See change `improve-deesser-tweaking`.
+   * the de-esser is bypassed.
    */
   deEsserSidechainDb: number;
   compressorReduction: number;

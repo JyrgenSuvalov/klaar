@@ -25,7 +25,7 @@ import {
 import { BlueskyIcon } from "@/components/icons/BlueskyIcon";
 import { MastodonIcon } from "@/components/icons/MastodonIcon";
 import { EmailIcon } from "@/components/icons/EmailIcon";
-import { useAboutStore } from "@/state/aboutStore";
+import { useAboutStore } from "@/store/aboutStore";
 
 const URL_WEBSITE = "https://jyrkki.eu";
 const URL_EMAIL = "mailto:hey@jyrkki.eu";
@@ -45,8 +45,7 @@ export function AboutDialog() {
   const setVersion = useAboutStore((s) => s.setVersion);
 
   // Fetch the running binary's version once on first open and cache it for
-  // the session. Subsequent opens MUST NOT re-invoke (spec scenario "Version
-  // is fetched once per session").
+  // the session; it can't change while the app runs, so later opens reuse it.
   useEffect(() => {
     if (aboutOpen && version === null) {
       void invoke<string>("get_app_version")

@@ -8,12 +8,13 @@
  *   1. Subscribing to the `update_status` Tauri event and rendering the banner
  *      when state is `Available` (and the tag isn't in the dismissed-tags
  *      store).
- *   2. Optionally invoking `check_for_app_update { force: true }` from a
- *      dev/debug surface (the user-facing trigger lives in the tray menu).
- *   3. Seeding initial state via `getUpdateStatus()` on mount, so a banner
+ *   2. Seeding initial state via `getUpdateStatus()` on mount, so a banner
  *      that mounts after the launch-grace check still picks up the result.
  *
- * The webview no longer makes any HTTP request to `https://api.github.com`;
+ * The manual "Check for Updates" trigger lives in the tray menu and runs
+ * entirely in Rust.
+ *
+ * The webview makes no HTTP request to `https://api.github.com`;
  * the CSP `connect-src` directive in `tauri.conf.json` does not include it.
  */
 
@@ -42,7 +43,7 @@ export type UpdateStatus =
   | { kind: "available"; tag: string; url: string; checked_at: string }
   | { kind: "error"; error: ErrorKind; checked_at: string };
 
-export type ErrorKind = "network" | "rate_limited" | "parse" | "disabled";
+export type ErrorKind = "network" | "rate_limited" | "parse";
 
 /** Tauri event channel name; mirrors `update_check::UPDATE_STATUS_EVENT`. */
 export const UPDATE_STATUS_EVENT = "update_status";
@@ -65,20 +66,6 @@ export async function subscribeUpdateStatus(
   return await listen<UpdateStatus>(UPDATE_STATUS_EVENT, (event) => {
     handler(event.payload);
   });
-}
-
-/**
- * Imperative manual trigger. The tray menu invokes this with `force: true`
- * to bypass the 24h freshness cache. Returns `Err("update-check disabled")`
- * from Rust when the kill-switch is off — frontend surfaces silently.
- */
-export async function invokeCheck(force: boolean): Promise<void> {
-  if (!UPDATE_CHECK_ENABLED) return;
-  try {
-    await invoke("check_for_app_update", { force });
-  } catch (e) {
-    console.warn("[updateCheck] invoke failed:", e);
-  }
 }
 
 /**

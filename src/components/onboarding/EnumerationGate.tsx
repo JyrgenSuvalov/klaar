@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { getVersion } from "@tauri-apps/api/app";
 import { OnboardingSurface } from "./OnboardingSurface";
 import { OnboardingErrorBoundary } from "./OnboardingErrorBoundary";
-import { UpdateAvailableBanner } from "./UpdateAvailableBanner";
+import { UpdateAvailableBanner } from "@/components/updates/UpdateAvailableBanner";
 import { isOlderThan } from "@/lib/semver";
 import {
   clearPersistedScreen,
@@ -17,7 +16,7 @@ import { reportFrontendError } from "@/lib/reportFrontendError";
 import {
   getPendingPostInstallApps,
   getRebootPending,
-} from "@/state/onboardingPersistedStore";
+} from "@/store/onboardingPersistedStore";
 import type { OnboardingScreen } from "./types";
 
 interface Props {
@@ -30,11 +29,11 @@ interface GateState {
   installedVersion: string | null;
   minVersion: string;
   bundledVersion: string | null;
-  appVersion: string;
 }
 
 /**
- * Fail-hard enumeration gate (design D1).
+ * Fail-hard enumeration gate: the main UI only renders once the driver is
+ * installed, loaded and new enough.
  *
  * Rules:
  *   - On mount, on `audio://devices-changed`, and on window focus, call
@@ -65,7 +64,6 @@ export function EnumerationGate({ children }: Props) {
       installedVersion: null,
       minVersion: "1.0.0",
       bundledVersion: null,
-      appVersion: "0.0.0",
     };
   });
 
@@ -124,7 +122,7 @@ export function EnumerationGate({ children }: Props) {
         setState((s) => ({
           ...s,
           screen: filePresent
-            ? { kind: "load-pending", entry: "launch-time" }
+            ? { kind: "load-pending" }
             : { kind: "install-needed" },
         }));
         return;
@@ -212,8 +210,6 @@ export function EnumerationGate({ children }: Props) {
   }, [reevaluate]);
 
   useEffect(() => {
-    void getVersion().then((v) => setState((s) => ({ ...s, appVersion: v })));
-
     // Mount-count heartbeat (diagnostics). If the gate is mounting
     // again in the same session AND we have a persisted onboarding screen,
     // report it as evidence of a webview reload mid-onboarding. Fire and
@@ -296,7 +292,7 @@ export function EnumerationGate({ children }: Props) {
   if (state.screen === "main") {
     return (
       <>
-        <UpdateAvailableBanner currentVersion={state.appVersion} />
+        <UpdateAvailableBanner />
         {children}
       </>
     );

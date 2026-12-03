@@ -39,18 +39,13 @@ describe("onboarding/persistence", () => {
       expect(sessionStorage.getItem(STORAGE_KEY_ACTIVE_SCREEN)).toBeNull();
     });
 
-    it("does NOT persist installing", () => {
-      persistScreen({ kind: "installing" });
-      expect(sessionStorage.getItem(STORAGE_KEY_ACTIVE_SCREEN)).toBeNull();
-    });
-
     it("does NOT persist post-install-apps", () => {
       persistScreen({ kind: "post-install-apps" });
       expect(sessionStorage.getItem(STORAGE_KEY_ACTIVE_SCREEN)).toBeNull();
     });
 
     it("does NOT persist load-pending", () => {
-      persistScreen({ kind: "load-pending", entry: "post-install" });
+      persistScreen({ kind: "load-pending" });
       expect(sessionStorage.getItem(STORAGE_KEY_ACTIVE_SCREEN)).toBeNull();
     });
   });
@@ -132,10 +127,9 @@ describe("onboarding/persistence", () => {
       warn.mockRestore();
     });
 
-    it("rejects retired install-error kinds (RestartFailed/DeviceNotAppeared)", () => {
-      // Migration coverage: an entry written by an older build must be wiped,
-      // not rehydrated, so the user lands on a fresh gate evaluation rather
-      // than a dead screen kind.
+    it("rejects unknown install-error kinds", () => {
+      // An entry whose error kind the dialogs don't know must be wiped, not
+      // rehydrated, so the user lands on a fresh gate evaluation.
       for (const legacy of ["RestartFailed", "DeviceNotAppeared"]) {
         sessionStorage.setItem(
           STORAGE_KEY_ACTIVE_SCREEN,

@@ -34,9 +34,8 @@ const DialogOverlay = React.forwardRef<
     ref={ref}
     style={{ zIndex: 9998 }}
     className={cn(
-      // Translucent so an underlying ModalShell gate remains partially
-      // visible — the layering rule from the spec is "About sits above the
-      // gate, gate stays readable underneath".
+      // Translucent so an underlying ModalShell gate stays readable: About
+      // sits above the gate, which remains visible underneath.
       "fixed inset-0 bg-black/60 backdrop-blur-sm",
       "data-[state=open]:animate-in data-[state=closed]:animate-out",
       "data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0",

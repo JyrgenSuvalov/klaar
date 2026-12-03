@@ -6,7 +6,7 @@ import {
   subscribeUpdateStatus,
   type UpdateStatus,
 } from "@/lib/updateCheck";
-import { useDismissedUpdateTagsStore } from "@/state/dismissedUpdateTagsStore";
+import { useDismissedUpdateTagsStore } from "@/store/dismissedUpdateTagsStore";
 import { a11y } from "@/i18n/a11yStrings";
 
 /**
@@ -20,15 +20,10 @@ import { a11y } from "@/i18n/a11yStrings";
  * the Rust cache file — so the tray continues to surface the update until a
  * newer release supersedes it or the user installs.
  *
- * The `currentVersion` prop is retained for backwards-compat with existing
- * call sites but is no longer used for comparison: the Rust side has
- * already done the semver compare before emitting `Available`.
+ * No version comparison happens here: Rust only emits `Available` for a
+ * release newer than the running build.
  */
-interface Props {
-  currentVersion: string;
-}
-
-export function UpdateAvailableBanner({ currentVersion: _ }: Props) {
+export function UpdateAvailableBanner() {
   const [status, setStatus] = useState<UpdateStatus>({ kind: "idle" });
   const dismissedTags = useDismissedUpdateTagsStore((s) => s.dismissedTags);
   const dismiss = useDismissedUpdateTagsStore((s) => s.dismiss);

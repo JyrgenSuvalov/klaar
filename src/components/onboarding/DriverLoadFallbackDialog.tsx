@@ -1,26 +1,21 @@
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ModalShell, ModalHeader, ModalBody, ModalFooter, ModalButton } from "./ModalShell";
-import type { LoadPendingEntryPoint } from "./types";
+import { normalizeRebootError } from "./types";
 
 interface Props {
-  entry: LoadPendingEntryPoint;
   /** Retry succeeded (driver now enumerable). */
-  onDriverReady: (entry: LoadPendingEntryPoint) => void;
+  onDriverReady: () => void;
   /** User clicked "I'll Restart Later". */
   onDismiss: () => void;
 }
 
 /**
- * Shown when the driver file is on disk but CoreAudio hasn't picked it up —
- * the launch-time gate path observes a stale bundle that survived a previous
- * crash without coreaudiod re-scanning.
- *
- * Note: the post-install entry point is no longer reached from
- * `install_driver` itself — the install flow transitions to
- * `RebootRequiredDialog` instead of polling for device materialisation.
+ * Shown when the gate finds the driver file on disk but CoreAudio hasn't
+ * picked it up (e.g. a bundle that survived a crash without coreaudiod
+ * re-scanning). A fresh install goes to `RebootRequiredDialog` instead.
  */
-export function DriverLoadFallbackDialog({ entry, onDriverReady, onDismiss }: Props) {
+export function DriverLoadFallbackDialog({ onDriverReady, onDismiss }: Props) {
   const [restarting, setRestarting] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -30,12 +25,17 @@ export function DriverLoadFallbackDialog({ entry, onDriverReady, onDismiss }: Pr
     setRestarting(true);
     setToast(null);
     try {
-      await invoke("restart_mac");
+      // System Events restart: starts right away, though another app can
+      // still object (e.g. over an unsaved document).
+      await invoke("request_reboot");
       // OS is rebooting — nothing more to do.
-    } catch (e) {
-      console.error("[onboarding] restart_mac failed:", e);
-      setToast("Please restart your Mac via the Apple menu.");
+    } catch (raw) {
       setRestarting(false);
+      const e = normalizeRebootError(raw);
+      // Another app cancelled the restart: leave the dialog as it was.
+      if (e.kind === "UserCancelled") return;
+      console.error("[onboarding] request_reboot failed:", e.message);
+      setToast("Please restart your Mac via the Apple menu.");
     }
   };
 
@@ -46,7 +46,7 @@ export function DriverLoadFallbackDialog({ entry, onDriverReady, onDismiss }: Pr
     try {
       const installed = await invoke<boolean>("is_driver_installed");
       if (installed) {
-        onDriverReady(entry);
+        onDriverReady();
         return;
       }
       // Still not enumerable — give the user explicit feedback rather than

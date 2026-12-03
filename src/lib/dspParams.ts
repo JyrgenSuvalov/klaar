@@ -115,15 +115,6 @@ export const DEFAULT_EQ_BANDS: readonly EqBand[] = table.eqDefaultBands.map((b) 
   filterType: asFilterType(b.filterType),
 }));
 
-/** A generic band (used where no band-specific home applies). */
-export const DEFAULT_EQ_BAND: EqBand = {
-  enabled: true,
-  filterType: "bell",
-  frequency: EQ_BAND_RANGES.frequency.default,
-  gain: EQ_BAND_RANGES.gain.default,
-  q: EQ_BAND_RANGES.q.default,
-};
-
 export function paramRange<E extends ScalarEffect>(effect: E, param: ScalarParam<E>): ParamRange {
   const ranges: Record<ScalarParam<E>, ParamRange> = PARAM_RANGES[effect];
   return ranges[param];

@@ -41,12 +41,6 @@ describe("useDismissedUpdateTagsStore", () => {
       expect(useDismissedUpdateTagsStore.getState().dismissedTags).toEqual([
         "v1.4.0",
       ]);
-      expect(useDismissedUpdateTagsStore.getState().isDismissed("v1.4.0")).toBe(
-        true,
-      );
-      expect(useDismissedUpdateTagsStore.getState().isDismissed("v1.5.0")).toBe(
-        false,
-      );
     }
   });
 

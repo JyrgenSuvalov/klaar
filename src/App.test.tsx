@@ -1,5 +1,6 @@
 import { vi } from "vitest";
 import { act, render } from "@testing-library/react";
+import type { RestoreSessionResult } from "@/store/profileStore";
 
 // ── Mocks ──────────────────────────────────────────────────────────────────
 //
@@ -17,22 +18,22 @@ vi.mock("@tauri-apps/api/core", () => ({
         return Promise.resolve([]);
       case "list_profiles":
         return Promise.resolve([]);
-      case "restore_session":
-        return Promise.resolve({
+      case "restore_session": {
+        const result: RestoreSessionResult = {
           settings: {
             inputDeviceId: null,
-            outputDeviceId: null,
             activeProfileId: null,
             autoLaunch: false,
             processingEnabled: true,
-            sampleRate: 48000,
-            bufferSize: 256,
           },
           loadedProfileParams: null,
           warnings: [],
           engineStarted: false,
+          engineStartError: null,
           inputDeviceMissing: false,
-        });
+        };
+        return Promise.resolve(result);
+      }
       default:
         return Promise.resolve(undefined);
     }

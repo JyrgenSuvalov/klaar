@@ -3,7 +3,7 @@
  *
  * Coverage:
  *   - The store-backed event flow (calling `openAbout()` renders the dialog)
- *   - Each link/icon button click invokes `openUrl` with the spec's exact URL
+ *   - Each link/icon button click invokes `openUrl` with its URL
  *   - Escape closes the About dialog without disturbing an underlying ModalShell
  *   - Escape closes the dialog (`aboutOpen === false`)
  *   - `get_app_version` is invoked exactly once across two open/close/open
@@ -24,7 +24,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { invoke } from "@tauri-apps/api/core";
 import { AboutDialog } from "../AboutDialog";
-import { useAboutStore } from "@/state/aboutStore";
+import { useAboutStore } from "@/store/aboutStore";
 import { ModalShell, ModalHeader } from "@/components/onboarding/ModalShell";
 
 const openUrlMock = openUrl as unknown as ReturnType<typeof vi.fn>;

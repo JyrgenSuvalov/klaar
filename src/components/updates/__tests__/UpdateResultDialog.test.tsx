@@ -18,11 +18,11 @@ vi.mock("@tauri-apps/plugin-opener", () => ({
 import { openUrl } from "@tauri-apps/plugin-opener";
 
 import { UpdateResultDialog } from "../UpdateResultDialog";
-import { useAboutStore } from "@/state/aboutStore";
+import { useAboutStore } from "@/store/aboutStore";
 import {
   useUpdateResultDialogStore,
   type UpdateManualResultPayload,
-} from "@/state/updateResultDialogStore";
+} from "@/store/updateResultDialogStore";
 
 const openUrlMock = openUrl as unknown as ReturnType<typeof vi.fn>;
 

@@ -17,14 +17,14 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
 }));
 
-vi.mock("@/state/onboardingPersistedStore", () => ({
+vi.mock("@/store/onboardingPersistedStore", () => ({
   setRebootPending: vi.fn().mockResolvedValue(undefined),
   getRebootPending: vi.fn().mockResolvedValue(false),
   clearRebootPending: vi.fn().mockResolvedValue(undefined),
 }));
 
 import { invoke } from "@tauri-apps/api/core";
-import { setRebootPending } from "@/state/onboardingPersistedStore";
+import { setRebootPending } from "@/store/onboardingPersistedStore";
 import { RebootRequiredDialog } from "../RebootRequiredDialog";
 
 const invokeMock = vi.mocked(invoke);

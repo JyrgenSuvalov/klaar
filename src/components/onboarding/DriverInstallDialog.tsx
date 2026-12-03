@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ModalShell, ModalHeader, ModalBody, ModalFooter, ModalButton } from "./ModalShell";
-import type { InstallError } from "./types";
+import { normalizeInstallError, type InstallError } from "./types";
 
 interface Props {
   onSuccess: () => void;
@@ -11,12 +11,9 @@ interface Props {
 /**
  * Progressive copy shown while `install_driver` is in flight.
  *
- * Historical context: the backend used to poll `coreaudiod` for up to 60 s
- * after copying the bundle, hence the staggered 5 / 20 / 45 s thresholds.
- * Post `drop-coreaudiod-restart-from-install`, install completes as soon as
- * the bundle is on disk + Info.plist verified — typically under 2 s. The
- * later buckets are kept as a defence-in-depth against pathological Mac
- * configurations (e.g., very slow disks) where the file copy itself drags.
+ * Install completes as soon as the bundle is on disk and its Info.plist
+ * verified — typically under 2 s. The later buckets cover pathological
+ * Macs (e.g. very slow disks) where the file copy itself drags.
  *
  * The dialog also explicitly tells the user a reboot will be required next,
  * so the success path transitions to `RebootRequiredDialog` rather than
@@ -118,22 +115,4 @@ export function DriverInstallDialog({ onSuccess, onFailure }: Props) {
       </ModalFooter>
     </ModalShell>
   );
-}
-
-function normalizeInstallError(raw: unknown): InstallError {
-  if (raw && typeof raw === "object" && "kind" in raw) {
-    const e = raw as { kind: string; message?: string };
-    switch (e.kind) {
-      case "UserCancelled":
-        return { kind: "UserCancelled" };
-      case "CopyFailed":
-        return { kind: "CopyFailed", message: e.message ?? "" };
-      // `RestartFailed` and `DeviceNotAppeared` were retired. If an older
-      // backend somehow still emits them (downgrade scenario), surface them as
-      // a CopyFailed with the legacy kind in the message so QA notices.
-      default:
-        return { kind: "CopyFailed", message: `Unknown error: ${e.kind}` };
-    }
-  }
-  return { kind: "CopyFailed", message: String(raw) };
 }

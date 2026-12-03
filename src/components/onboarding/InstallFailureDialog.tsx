@@ -10,8 +10,8 @@ interface Props {
 }
 
 /**
- * Shown when `install_driver` returned `CopyFailed` (the only failure kind
- * remaining after `RestartFailed` and `DeviceNotAppeared` were retired).
+ * Shown when `install_driver` returned `CopyFailed` (cancelling the macOS
+ * password prompt is silent and never gets here).
  * Gives the user a single actionable affordance (retry) plus a diagnostic-copy
  * button that grabs the last 5 min of `com.apple.audio` logs.
  */

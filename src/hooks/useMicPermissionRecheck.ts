@@ -13,9 +13,6 @@ import { useEngineStore } from "@/store/engineStore";
  *
  * Idempotent and only active while the persistent banner is visible, so
  * there's no per-focus overhead in the happy path.
- *
- * Implements the `macos-permissions` spec's "Authorization is re-checked on
- * window focus" requirement.
  */
 export function useMicPermissionRecheck() {
   const engineError = useEngineStore((s) => s.engineError);
