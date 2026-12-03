@@ -160,6 +160,14 @@ const DECAY_TAU_MS = 1500;
 // exponential tail ends and the store stops publishing changes.
 const SETTLE_EPSILON_DB = 0.01;
 
+// Below these, meters draw nothing distinguishable from silence: every level
+// meter's display floor is -60 dBFS, and gain-reduction meters show "0" and
+// no peak marker under 0.1 dB. Values on the silent side of both snap
+// straight to their target instead of publishing an invisible tail (the
+// release from -60 to the -96 silence value alone would take ~12 s).
+const LEVEL_DISPLAY_FLOOR_DB = -60;
+const GR_DISPLAY_FLOOR_DB = 0.1;
+
 // Peak hold duration before the marker starts falling.
 const PEAK_HOLD_MS = 1500;
 // Peak fall rate after the hold expires.
@@ -312,6 +320,12 @@ export function _resetSmoothingForTest(): void {
  * the latest raw reading. Mutates the module-level `_smoothed` / `_peakValue`
  * / `_peakHold` state.
  */
+function belowDisplayFloor(isLevelMeter: boolean, value: number): boolean {
+  return isLevelMeter
+    ? value <= LEVEL_DISPLAY_FLOOR_DB
+    : Math.abs(value) <= GR_DISPLAY_FLOOR_DB;
+}
+
 function advanceMeterBallistics(raw: MeterData, dtMs: number): void {
   const decay = Math.exp(-dtMs / DECAY_TAU_MS);
   for (const key of METER_KEYS) {
@@ -332,7 +346,10 @@ function advanceMeterBallistics(raw: MeterData, dtMs: number): void {
     } else {
       // Exponential decay toward the raw value
       const next = prev * decay + rawVal * (1 - decay);
-      _smoothed[key] = Math.abs(next - rawVal) < SETTLE_EPSILON_DB ? rawVal : next;
+      const settled =
+        Math.abs(next - rawVal) < SETTLE_EPSILON_DB ||
+        (belowDisplayFloor(isLevelMeter, next) && belowDisplayFloor(isLevelMeter, rawVal));
+      _smoothed[key] = settled ? rawVal : next;
     }
 
     // Peak hold tracking
@@ -350,12 +367,12 @@ function advanceMeterBallistics(raw: MeterData, dtMs: number): void {
       // below a steady level would be re-captured and dip again every hold
       // period, flickering and republishing forever.
       const fall = PEAK_FALL_DB_PER_MS * dtMs;
-      if (isLevelMeter) {
-        _peakValue[key] = Math.max(-96, smoothedVal, _peakValue[key] - fall);
-      } else {
-        // GR meters: decay toward 0 (no reduction)
-        _peakValue[key] = Math.min(0, smoothedVal, _peakValue[key] + fall);
-      }
+      const next = isLevelMeter
+        ? Math.max(-96, smoothedVal, _peakValue[key] - fall)
+        : // GR meters: decay toward 0 (no reduction)
+          Math.min(0, smoothedVal, _peakValue[key] + fall);
+      // A marker below the display floor is invisible; join the level.
+      _peakValue[key] = belowDisplayFloor(isLevelMeter, next) ? smoothedVal : next;
     }
   }
 }

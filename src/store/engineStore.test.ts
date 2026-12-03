@@ -354,6 +354,41 @@ describe("engineStore meter ballistics", () => {
     expect(vi.mocked(invoke)).toHaveBeenCalledTimes(1);
   });
 
+  it("settles silence within seconds once meters fall below what they display", async () => {
+    const raf = installManualRaf();
+    raw = { ...silenceMeterData, inputLevel: -20, gateReduction: -20 };
+    useEngineStore.setState({ meters: { ...raw } });
+    useEngineStore.getState().startMeterPolling();
+    raf.frame(0);
+    raw = { ...silenceMeterData };
+    useEngineStore.setState({ meters: { ...raw } });
+
+    // 9 s of 60 Hz frames: release, hold and peak fall are all visible
+    // for well under that, but an exact 0.01 dB settle would take ~13 s.
+    let t = 0;
+    while (t < 9000) {
+      t += 1000 / 60;
+      raf.frame(t);
+      if (Math.round(t) % 50 === 0) await flushIpc();
+    }
+    await flushIpc();
+    const { smoothedMeters, peakMeters } = useEngineStore.getState();
+    expect(smoothedMeters).toEqual(silenceMeterData);
+    expect(peakMeters).toEqual(silenceMeterData);
+
+    let notifications = 0;
+    const unsubscribe = useEngineStore.subscribe(() => {
+      notifications++;
+    });
+    for (let i = 0; i < 60; i++) {
+      t += 1000 / 60;
+      raf.frame(t);
+      await flushIpc();
+    }
+    unsubscribe();
+    expect(notifications).toBe(0);
+  });
+
   it("stops publishing store updates once the meters settle", async () => {
     const raf = installManualRaf();
     await loudThenQuiet(raf);
