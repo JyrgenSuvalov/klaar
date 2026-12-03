@@ -63,15 +63,6 @@ impl FilterType {
             _ => self,
         }
     }
-
-    /// Returns true if this is a pass filter (HP, LP, HPx4, LPx4).
-    #[allow(dead_code)]
-    pub fn is_pass(self) -> bool {
-        matches!(
-            self,
-            FilterType::HighPass | FilterType::LowPass | FilterType::HighPass48 | FilterType::LowPass48
-        )
-    }
 }
 
 impl From<FilterType> for FilterTypeSerde {

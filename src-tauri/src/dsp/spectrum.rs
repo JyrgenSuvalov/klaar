@@ -6,7 +6,7 @@
 /// - Both share a `SpectrumRingBuffer` via `Arc` — no `unsafe impl` needed
 ///
 /// Created together via `create_spectrum_pair(sample_rate)`.
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use realfft::RealFftPlanner;
@@ -57,14 +57,10 @@ pub struct SpectrumRingBuffer {
     sample_buffer: Box<[AtomicU32]>,
     /// Monotonically increasing write cursor (wraps via modulo).
     write_pos: AtomicUsize,
-    /// Current sample rate, written by `update_sample_rate`, read by `get_spectrum`.
-    sample_rate: AtomicU32,
-    /// Flag: bin mapping needs recomputation after sample rate change.
-    needs_recompute: AtomicBool,
 }
 
 impl SpectrumRingBuffer {
-    fn new(sample_rate: u32) -> Self {
+    fn new() -> Self {
         let sample_buffer: Box<[AtomicU32]> = (0..FFT_SIZE)
             .map(|_| AtomicU32::new(0u32))
             .collect::<Vec<_>>()
@@ -73,8 +69,6 @@ impl SpectrumRingBuffer {
         Self {
             sample_buffer,
             write_pos: AtomicUsize::new(0),
-            sample_rate: AtomicU32::new(sample_rate),
-            needs_recompute: AtomicBool::new(false),
         }
     }
 }
@@ -116,18 +110,6 @@ impl SpectrumWriter {
         }
         // Release ordering ensures all sample stores are visible before the cursor update
         self.ring.write_pos.store(pos, Ordering::Release);
-    }
-
-    /// Update the sample rate. The bin mapping will be recomputed on the next
-    /// `get_spectrum()` call on the reader side.
-    ///
-    /// Can be called from any thread (uses atomics).
-    #[allow(dead_code)] // Called during engine device-change restart (not yet wired)
-    pub fn update_sample_rate(&self, rate: u32) {
-        self.ring.sample_rate.store(rate, Ordering::Relaxed);
-        // Release ordering: reader loads this with Acquire, guaranteeing it sees
-        // the new sample_rate value before acting on the flag.
-        self.ring.needs_recompute.store(true, Ordering::Release);
     }
 }
 
@@ -172,15 +154,6 @@ impl SpectrumReader {
     /// # Thread safety
     /// Takes `&mut self` — must be called from a single thread (the IPC thread).
     pub fn get_spectrum(&mut self) -> &[f32] {
-        // Check if bin mapping needs recomputation (sample rate changed)
-        // Acquire ordering: pairs with Release in update_sample_rate to ensure
-        // the new sample_rate value is visible when we see the flag as true.
-        if self.ring.needs_recompute.load(Ordering::Acquire) {
-            let rate = self.ring.sample_rate.load(Ordering::Relaxed);
-            self.bin_mapping = compute_bin_mapping(rate);
-            self.ring.needs_recompute.store(false, Ordering::Relaxed);
-        }
-
         // 1. Snapshot ring buffer
         let write_pos = self.ring.write_pos.load(Ordering::Acquire);
         for i in 0..FFT_SIZE {
@@ -248,22 +221,6 @@ impl SpectrumReader {
 
         &self.smoothed_bins
     }
-
-    /// Reset all smoothed bins to DB_FLOOR and zero the ring buffer.
-    ///
-    /// Call this when the audio engine restarts (e.g., device change) to avoid
-    /// stale spectrum data lingering on screen. Does NOT recompute the FFT plan
-    /// or Hann window.
-    ///
-    /// Safe to call only when the writer is no longer active.
-    #[allow(dead_code)] // Called during engine device-change restart (not yet wired)
-    pub fn reset(&mut self) {
-        self.smoothed_bins.fill(DB_FLOOR);
-        for sample in self.ring.sample_buffer.iter() {
-            sample.store(0u32, Ordering::Relaxed);
-        }
-        self.ring.write_pos.store(0, Ordering::Relaxed);
-    }
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -274,7 +231,7 @@ impl SpectrumReader {
 ///
 /// The writer goes to the audio thread; the reader goes to the IPC thread.
 pub fn create_spectrum_pair(sample_rate: u32) -> (SpectrumWriter, SpectrumReader) {
-    let ring = Arc::new(SpectrumRingBuffer::new(sample_rate));
+    let ring = Arc::new(SpectrumRingBuffer::new());
 
     // Pre-compute Hann window
     let window = {
@@ -662,46 +619,33 @@ mod tests {
         writer_handle.join().unwrap();
     }
 
-    // ── Test: sample rate update ───────────────────────────────────────
+    // ── Test: bin mapping follows the pair's sample rate ───────────────
 
     #[test]
-    fn test_sample_rate_update() {
-        let (writer, mut reader) = create_spectrum_pair(48000);
-
-        fill_sine(&writer, 1000.0, 1.0, 48000);
-        let spectrum_48k = reader.get_spectrum().to_vec();
-
-        // Update sample rate to 44100
-        writer.update_sample_rate(44100);
-
-        // Fill with 1 kHz sine at 44100
-        let mut samples = vec![0.0f32; FFT_SIZE];
-        for (n, s) in samples.iter_mut().enumerate() {
-            *s = (2.0 * std::f32::consts::PI * 1000.0 * n as f32 / 44100.0).sin();
-        }
-        for _ in 0..20 {
-            writer.push_samples(&samples);
-            reader.get_spectrum();
-        }
-        let spectrum_44k = reader.get_spectrum().to_vec();
-
-        let peak_48k = spectrum_48k.iter().cloned().fold(DB_FLOOR, f32::max);
-        let peak_44k = spectrum_44k.iter().cloned().fold(DB_FLOOR, f32::max);
-
+    fn test_peak_band_is_independent_of_sample_rate() {
+        // The engine builds a new pair at the negotiated rate on every start,
+        // so a 1 kHz tone must land in the same display band at 44.1 and 48 kHz.
+        let peak_band = |rate: u32| {
+            let (writer, mut reader) = create_spectrum_pair(rate);
+            for _ in 0..20 {
+                fill_sine(&writer, 1000.0, 1.0, rate);
+                reader.get_spectrum();
+            }
+            let spectrum = reader.get_spectrum();
+            assert!(spectrum.iter().all(|db| (DB_FLOOR..=DB_CEILING).contains(db)));
+            spectrum
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.total_cmp(b.1))
+                .map(|(i, _)| i)
+                .unwrap()
+        };
+        let band_48k = peak_band(48_000);
+        let band_44k = peak_band(44_100);
         assert!(
-            peak_48k > DB_FLOOR + 30.0,
-            "48k spectrum should have a clear peak, got {:.1} dB",
-            peak_48k
+            band_48k.abs_diff(band_44k) <= 1,
+            "1 kHz peak band differs: 48k={band_48k}, 44.1k={band_44k}"
         );
-        assert!(
-            peak_44k > DB_FLOOR + 30.0,
-            "44.1k spectrum should have a clear peak, got {:.1} dB",
-            peak_44k
-        );
-
-        for &db in &spectrum_44k {
-            assert!((DB_FLOOR..=DB_CEILING).contains(&db));
-        }
     }
 
     // ── Test: NaN/Inf input sanitization ───────────────────────────────
@@ -811,37 +755,6 @@ mod tests {
             low_db,
             high_db
         );
-    }
-
-    // ── Test: reset clears state ───────────────────────────────────────
-
-    #[test]
-    fn test_reset() {
-        let (writer, mut reader) = create_spectrum_pair(SAMPLE_RATE);
-
-        for _ in 0..20 {
-            fill_sine(&writer, 1000.0, 1.0, SAMPLE_RATE);
-            reader.get_spectrum();
-        }
-
-        let peak_before = reader
-            .get_spectrum()
-            .iter()
-            .cloned()
-            .fold(DB_FLOOR, f32::max);
-        assert!(peak_before > DB_FLOOR + 30.0);
-
-        reader.reset();
-
-        let spectrum = reader.get_spectrum();
-        for (i, &db) in spectrum.iter().enumerate() {
-            assert!(
-                db <= DB_FLOOR + 1.0,
-                "Band {} should be near floor after reset, got {:.1} dB",
-                i,
-                db
-            );
-        }
     }
 
     // ── Test: push_samples timing (audio callback overhead) ──

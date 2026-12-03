@@ -32,25 +32,6 @@ use parametric_eq::ParametricEq;
 use spectrum::SpectrumWriter;
 
 // ────────────────────────────────────────────────────────────────────────────
-// AudioProcessor trait
-// ────────────────────────────────────────────────────────────────────────────
-
-/// Common interface for all DSP effect processors.
-///
-/// Implementations MUST be:
-/// - Zero-allocation (no heap alloc on the audio thread)
-/// - Lock-free (no mutex, no channel send)
-/// - Bounded in execution time
-pub trait AudioProcessor: Send {
-    /// Process `buffer` in-place at the given sample rate.
-    fn process(&mut self, buffer: &mut [f32], sample_rate: f32);
-    /// Reset all internal state (delay lines, envelope followers, etc.).
-    /// Called when the audio engine restarts after a device change.
-    #[allow(dead_code)]
-    fn reset(&mut self);
-}
-
-// ────────────────────────────────────────────────────────────────────────────
 // ProcessorChain
 // ────────────────────────────────────────────────────────────────────────────
 
@@ -73,13 +54,13 @@ pub struct ProcessorChain {
 }
 
 impl ProcessorChain {
-    pub fn new(params: Arc<DspParams>, sample_rate: f32) -> Self {
+    pub fn new(params: Arc<DspParams>) -> Self {
         Self {
-            noise_gate: NoiseGate::new(params.clone(), sample_rate),
-            eq: ParametricEq::new(params.clone(), sample_rate),
-            deesser: DeEsser::new(params.clone(), sample_rate),
-            compressor: Compressor::new(params.clone(), sample_rate),
-            limiter: Limiter::new(params.clone(), sample_rate),
+            noise_gate: NoiseGate::new(params.clone()),
+            eq: ParametricEq::new(params.clone()),
+            deesser: DeEsser::new(params.clone()),
+            compressor: Compressor::new(params.clone()),
+            limiter: Limiter::new(params.clone()),
             spectrum_writer: None,
             params,
         }
@@ -119,16 +100,5 @@ impl ProcessorChain {
         if !p.bypass_limiter.load(Ordering::Relaxed) {
             self.limiter.process(buffer, sample_rate);
         }
-    }
-
-    /// Reset all processors in the chain.
-    /// Called when the audio engine restarts after a device change.
-    #[allow(dead_code)]
-    pub fn reset(&mut self) {
-        self.noise_gate.reset();
-        self.eq.reset();
-        self.deesser.reset();
-        self.compressor.reset();
-        self.limiter.reset();
     }
 }

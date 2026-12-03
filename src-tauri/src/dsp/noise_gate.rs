@@ -9,13 +9,11 @@
 /// All operations are per-sample. No allocation on the audio thread.
 use std::sync::Arc;
 use crate::dsp::params::DspParams;
-use crate::dsp::AudioProcessor;
 use crate::dsp::units::{db_to_linear, linear_to_db, time_coeff};
 use crate::dsp::biquad::sanitise;
 
 pub struct NoiseGate {
     params: Arc<DspParams>,
-    sample_rate: f32,
 
     /// Envelope follower state (linear amplitude)
     envelope: f32,
@@ -27,10 +25,9 @@ pub struct NoiseGate {
 }
 
 impl NoiseGate {
-    pub fn new(params: Arc<DspParams>, sample_rate: f32) -> Self {
+    pub fn new(params: Arc<DspParams>) -> Self {
         Self {
             params,
-            sample_rate,
             envelope: 0.0,
             gain: 1.0, // Start fully open — closes only when envelope falls below threshold
             last_gain_reduction_db: 0.0,
@@ -38,9 +35,10 @@ impl NoiseGate {
     }
 }
 
-impl AudioProcessor for NoiseGate {
-    fn process(&mut self, buffer: &mut [f32], sample_rate: f32) {
-        self.sample_rate = sample_rate;
+impl NoiseGate {
+    /// Process `buffer` in place at `sample_rate`. Real-time safe: no
+    /// allocation, no locks, bounded time.
+    pub fn process(&mut self, buffer: &mut [f32], sample_rate: f32) {
 
         // Read parameters once per buffer (atomic load, not per-sample)
         let threshold_db = self.params.gate_threshold();
@@ -98,11 +96,6 @@ impl AudioProcessor for NoiseGate {
         };
     }
 
-    fn reset(&mut self) {
-        self.envelope = 0.0;
-        self.gain = 1.0;
-        self.last_gain_reduction_db = 0.0;
-    }
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -122,7 +115,7 @@ mod tests {
         DspParams::set_f32(&params.gate_range, range_db);
         DspParams::set_f32(&params.gate_attack, attack_ms);
         DspParams::set_f32(&params.gate_release, release_ms);
-        NoiseGate::new(params, SR)
+        NoiseGate::new(params)
     }
 
     fn rms(buf: &[f32]) -> f32 {

@@ -204,8 +204,6 @@ pub struct RecordingManager {
     recording_active: bool,
     /// Sample rate for the current/last recording
     sample_rate: u32,
-    /// ID of the last completed recording
-    last_recording_id: Option<String>,
     /// Some while a clip is playing to the headphones
     playback: Option<ActivePlayback>,
 }
@@ -222,15 +220,8 @@ impl RecordingManager {
             buffer: None,
             recording_active: false,
             sample_rate: 48000,
-            last_recording_id: None,
             playback: None,
         })
-    }
-
-    /// Get the shared buffer for the audio callback (if allocated).
-    #[allow(dead_code)]
-    pub fn recording_buffer(&self) -> Option<Arc<AudioRing>> {
-        self.buffer.clone()
     }
 
     /// Start recording. Allocates the buffer and returns it for the audio callback.
@@ -308,8 +299,6 @@ impl RecordingManager {
             samples.len(),
             wav_path.display()
         );
-
-        self.last_recording_id = Some(id.clone());
 
         Ok(id)
     }
@@ -447,15 +436,13 @@ impl RecordingManager {
         Ok(deleted)
     }
 
-    /// Whether recording is currently active.
-    #[allow(dead_code)]
-    pub fn is_recording(&self) -> bool {
+    #[cfg(test)]
+    fn is_recording(&self) -> bool {
         self.recording_active
     }
 
-    /// Whether playback is currently active.
-    #[allow(dead_code)]
-    pub fn is_playing(&self) -> bool {
+    #[cfg(test)]
+    fn is_playing(&self) -> bool {
         self.playback.is_some()
     }
 }

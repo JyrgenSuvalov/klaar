@@ -10,7 +10,6 @@
 
 use std::path::PathBuf;
 use std::process::Command;
-use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tauri::path::BaseDirectory;
@@ -400,11 +399,6 @@ pub fn get_min_driver_version() -> &'static str {
 pub fn get_app_version<R: Runtime>(app: AppHandle<R>) -> String {
     app.package_info().version.to_string()
 }
-
-// Silence unused-import warning on non-mac builds (the Duration import is
-// only needed when we later wire a timeout for `log show`).
-#[allow(dead_code)]
-const _LOG_SHOW_TIMEOUT: Duration = Duration::from_secs(15);
 
 // ────────────────────────────────────────────────────────────────────────────
 // TCC microphone recovery — Privacy Settings deep-link + status probe
