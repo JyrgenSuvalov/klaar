@@ -149,21 +149,6 @@ every build, so the plist edit propagates end-to-end (through
 Do not skip `scripts/build-driver.sh` — a plain `cargo build --release` only
 produces `libKlaar.dylib` and will not assemble the `.driver` bundle.
 
-## `.pkg` installer
-
-A secondary `.pkg` installer is available for non-app distribution paths
-(MDM, silent installs). Build:
-
-```bash
-scripts/build-driver.sh                     # assembles + codesigns bundle
-driver/pkg/build_pkg.sh
-# → driver/pkg/build/KlaarDriver.pkg
-```
-
-The pre/post-install scripts set ownership and restart `coreaudiod`. The
-package is unsigned; productsign can be layered on when a Developer ID is
-available.
-
 ## Shipping a release build
 
 Use `pnpm build:release` as the canonical command for producing shippable

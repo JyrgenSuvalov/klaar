@@ -43,9 +43,26 @@ strips the quarantine bit and skips the Gatekeeper dance entirely.
 
 ## Uninstalling the driver
 
-The DMG includes `uninstall.command` at its root. Mount the DMG,
-double-click the script, and enter your Mac password when prompted. The
-driver is removed and `coreaudiod` is restarted.
+The DMG includes `uninstall.command` at its root. Like the app, the script
+isn't signed with a Developer ID, so Gatekeeper blocks it the first time you
+double-click it from a downloaded DMG. Either:
+
+- run it from Terminal, which skips the Gatekeeper check:
+
+  ```bash
+  bash /Volumes/Klaar/uninstall.command
+  ```
+
+- or double-click it once (it will be blocked), then use **Open Anyway**
+  in **System Settings → Privacy & Security** (macOS 15 and later) or
+  right-click → **Open** (macOS 14 and earlier), as for the app above.
+
+Enter your Mac password when prompted. The script only deletes
+`/Library/Audio/Plug-Ins/HAL/Klaar.driver`; you can do the same yourself
+with `sudo rm -rf /Library/Audio/Plug-Ins/HAL/Klaar.driver`.
+
+> **Restart your Mac afterwards.** macOS keeps the driver loaded until
+> then, so **Klaar** stays in your apps' microphone lists until you reboot.
 
 ## Updates
 
