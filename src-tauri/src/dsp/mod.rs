@@ -16,6 +16,7 @@ pub mod noise_gate;
 pub mod params;
 pub mod parametric_eq;
 pub mod spectrum;
+pub mod units;
 
 pub use params::DspParams;
 

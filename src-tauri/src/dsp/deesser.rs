@@ -24,6 +24,7 @@ use std::sync::atomic::Ordering;
 use crate::dsp::params::{DspParams, FilterType};
 use crate::dsp::biquad::{BiquadFilter, Coeffs, sanitise};
 use crate::dsp::AudioProcessor;
+use crate::dsp::units::{db_to_linear, linear_to_db, time_coeff};
 
 pub struct DeEsser {
     params: Arc<DspParams>,
@@ -72,13 +73,6 @@ impl DeEsser {
             last_sidechain_db: -96.0,
         }
     }
-
-    /// Exponential envelope coefficient from milliseconds.
-    #[inline]
-    fn time_coeff(time_ms: f32, sr: f32) -> f32 {
-        let time_s = (time_ms * 0.001).max(1e-6);
-        (-1.0 / (time_s * sr)).exp()
-    }
 }
 
 impl AudioProcessor for DeEsser {
@@ -106,8 +100,8 @@ impl AudioProcessor for DeEsser {
             || release_ms != self.cached_release_ms
             || sample_rate != self.cached_sr
         {
-            self.attack_coeff = Self::time_coeff(attack_ms, sample_rate);
-            self.release_coeff = Self::time_coeff(release_ms, sample_rate);
+            self.attack_coeff = time_coeff(attack_ms, sample_rate);
+            self.release_coeff = time_coeff(release_ms, sample_rate);
             self.cached_attack_ms = attack_ms;
             self.cached_release_ms = release_ms;
             self.cached_sr = sample_rate;
@@ -185,20 +179,6 @@ impl AudioProcessor for DeEsser {
         self.last_gain_reduction_db = 0.0;
         self.last_sidechain_db = -96.0;
     }
-}
-
-// ────────────────────────────────────────────────────────────────────────────
-// Helpers
-// ────────────────────────────────────────────────────────────────────────────
-
-#[inline]
-fn db_to_linear(db: f32) -> f32 {
-    10.0f32.powf(db / 20.0)
-}
-
-#[inline]
-fn linear_to_db(linear: f32) -> f32 {
-    if linear <= 0.0 { -96.0 } else { 20.0 * linear.log10() }
 }
 
 // ────────────────────────────────────────────────────────────────────────────
