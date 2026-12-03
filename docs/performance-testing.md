@@ -42,8 +42,13 @@ common values: `"VB-Cable"`, `"Loopback Audio"`.
 1. Start Klaar:
 
    ```bash
-   pnpm tauri dev
+   pnpm tauri dev --release
    ```
+
+   That's an optimised build like a release, but it runs unbundled, so it
+   isn't hardened-runtime signed and `heap`, `leaks` and `xctrace` can
+   attach. Plain `pnpm tauri dev` is an unoptimised debug build whose xrun
+   and CPU numbers don't represent a release.
 
 2. In the Klaar UI, set the **input device** to the same loopback driver
    you'll pass via `TEST_INPUT_DEVICE`. Output is hard-routed to the Klaar
@@ -121,6 +126,7 @@ In Instruments:
 5. Watch for unexpected `malloc` or `pthread_mutex_lock` calls on the audio
    thread — both are bugs.
 
-> Release builds are hardened, so `heap`, `leaks`, and `xctrace --attach`
-> may refuse to attach. For profiling, use `pnpm tauri dev` — the dev build
-> carries the `get-task-allow` entitlement.
+> The bundled `Klaar.app` is hardened-runtime signed, so `heap`, `leaks`,
+> and `xctrace --attach` may refuse to attach to it. For profiling, run the
+> unbundled release-mode build with `pnpm tauri dev --release` (step 1
+> above).
