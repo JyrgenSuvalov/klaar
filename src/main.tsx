@@ -10,6 +10,7 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import App from "./App";
 import { EnumerationGate } from "./components/onboarding";
 import { AboutDialog } from "./components/AboutDialog";
+import { AppErrorBoundary } from "./components/AppErrorBoundary";
 import { UpdateResultDialog } from "./components/onboarding/UpdateResultDialog";
 import { useAboutStore } from "./state/aboutStore";
 import {
@@ -24,8 +25,10 @@ const UPDATE_MANUAL_RESULT_EVENT = "update_manual_result";
 
 /**
  * Tree-root mount: the `<EnumerationGate>` decides between the onboarding
- * surface and the main `<App>`, while `<AboutDialog>` is mounted as a
- * sibling so its Radix portal layers above any active `ModalShell`.
+ * surface and the main `<App>`, under an `<AppErrorBoundary>` so a render
+ * throw shows a fallback instead of a blank window. `<AboutDialog>` is
+ * mounted as a sibling so its Radix portal layers above any active
+ * `ModalShell`.
  * The tray-driven open event is also subscribed at this top level so it
  * survives every gate transition.
  */
@@ -132,9 +135,11 @@ function Root() {
 
   return (
     <>
-      <EnumerationGate>
-        <App />
-      </EnumerationGate>
+      <AppErrorBoundary>
+        <EnumerationGate>
+          <App />
+        </EnumerationGate>
+      </AppErrorBoundary>
       <AboutDialog />
       <UpdateResultDialog />
     </>
