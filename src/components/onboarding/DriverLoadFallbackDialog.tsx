@@ -25,13 +25,14 @@ export function DriverLoadFallbackDialog({ onDriverReady, onDismiss }: Props) {
     setRestarting(true);
     setToast(null);
     try {
-      // Asks System Events for a restart; macOS shows its own confirmation.
+      // System Events restart: starts right away, though another app can
+      // still object (e.g. over an unsaved document).
       await invoke("request_reboot");
       // OS is rebooting — nothing more to do.
     } catch (raw) {
       setRestarting(false);
       const e = normalizeRebootError(raw);
-      // Cancelling the macOS confirmation just leaves the dialog as it was.
+      // Another app cancelled the restart: leave the dialog as it was.
       if (e.kind === "UserCancelled") return;
       console.error("[onboarding] request_reboot failed:", e.message);
       setToast("Please restart your Mac via the Apple menu.");
