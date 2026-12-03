@@ -22,12 +22,22 @@ export interface FakeBackend {
   minVersion: string;
   /** `null` when the app bundles no driver. */
   bundledVersion: string | null;
-  /** `onboarding-state.json`: `null` when absent, `"corrupt"` when unparseable. */
+  /**
+   * `onboarding-state.json` as the frontend reads and writes it: `null` when
+   * absent, `"corrupt"` when unparseable. The reboot-pending commands don't
+   * touch it here; the backend's handling of its `rebootPending` record is
+   * tested in Rust.
+   */
   onboardingFile: OnboardingPersistedState | null | "corrupt";
-  /** `kern.boottime`; 0 means the sysctl failed. */
-  bootTimestamp: number;
-  /** The engine's `reboot_pending` flag, as left by the reboot-pending commands. */
-  engineRebootPending: boolean;
+  /**
+   * What `get_reboot_pending` answers. `mark_reboot_pending` sets it, as the
+   * backend's engine flag keeps the answer `true` for the rest of the run.
+   */
+  rebootPending: boolean;
+  /** `mark_reboot_pending` still sets `rebootPending` but rejects, as when the file write fails. */
+  markWriteFails: boolean;
+  /** Every command invoked, in order. */
+  calls: string[];
   /** Payloads received by `report_frontend_error`. */
   reports: FrontendErrorPayload[];
   /** Commands that reject instead of answering. */
@@ -63,8 +73,9 @@ export function installFakeBackend(initial: Partial<FakeBackend> = {}): FakeBack
     minVersion: "1.0.0",
     bundledVersion: "1.0.0",
     onboardingFile: null,
-    bootTimestamp: 1_000,
-    engineRebootPending: false,
+    rebootPending: false,
+    markWriteFails: false,
+    calls: [],
     reports: [],
     failing: new Set(),
     installErrors: [],
@@ -92,36 +103,6 @@ export function installFakeBackend(initial: Partial<FakeBackend> = {}): FakeBack
     ...initial,
   };
 
-  // Model of the backend's reboot-pending commands (`commands/system.rs`,
-  // where the rule itself is unit-tested): a record from this boot, or any
-  // record when the boot time can't be read, is pending; a record from an
-  // earlier boot is removed; a corrupt file is reset. Both commands leave
-  // the engine flag matching the answer.
-  const getRebootPending = (): boolean => {
-    let pending = false;
-    if (fake.onboardingFile === "corrupt") {
-      fake.onboardingFile = {};
-    } else if (fake.onboardingFile?.rebootPending?.value) {
-      const recorded = fake.onboardingFile.rebootPending.bootTimestamp;
-      pending = fake.bootTimestamp === 0 || recorded === fake.bootTimestamp;
-      if (!pending) {
-        const { rebootPending: _stale, ...rest } = fake.onboardingFile;
-        fake.onboardingFile = rest;
-      }
-    }
-    fake.engineRebootPending = pending;
-    return pending;
-  };
-  const markRebootPending = () => {
-    const current =
-      fake.onboardingFile === "corrupt" || fake.onboardingFile === null ? {} : fake.onboardingFile;
-    fake.onboardingFile = {
-      ...current,
-      rebootPending: { value: true, bootTimestamp: fake.bootTimestamp },
-    };
-    fake.engineRebootPending = true;
-  };
-
   const respond = (cmd: string, args: Record<string, unknown>): unknown => {
     switch (cmd) {
       case "is_driver_installed":
@@ -145,9 +126,12 @@ export function installFakeBackend(initial: Partial<FakeBackend> = {}): FakeBack
         if (fake.rebootErrors.length > 0) throw fake.rebootErrors.shift();
         return null;
       case "get_reboot_pending":
-        return getRebootPending();
+        return fake.rebootPending;
       case "mark_reboot_pending":
-        markRebootPending();
+        fake.rebootPending = true;
+        // The command's `Err(String)` arrives as a bare string.
+        // eslint-disable-next-line @typescript-eslint/only-throw-error
+        if (fake.markWriteFails) throw "write onboarding state: Permission denied";
         return null;
       case "read_onboarding_state":
         if (fake.onboardingFile === "corrupt") throw new Error("expected value at line 1");
@@ -166,6 +150,7 @@ export function installFakeBackend(initial: Partial<FakeBackend> = {}): FakeBack
   };
 
   vi.mocked(invoke).mockImplementation(((cmd: string, args?: Record<string, unknown>) => {
+    fake.calls.push(cmd);
     if (fake.failing.has(cmd)) return Promise.reject(new Error(`${cmd} failed`));
     const answer = () => {
       try {

@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { DriverInstallDialog } from "./DriverInstallDialog";
 import { DriverLoadFallbackDialog } from "./DriverLoadFallbackDialog";
 import { InstallFailureDialog } from "./InstallFailureDialog";
@@ -39,6 +39,16 @@ interface Props {
 }
 
 /**
+ * The gate decision a screen stands for. An install failure is the screen
+ * its Try Again returns to: the gate never decides on a failure itself, so
+ * a failure restored from sessionStorage, followed by the gate deciding the
+ * install is still needed, is no change and the failure stays up.
+ */
+function gateDecision(screen: OnboardingScreen): OnboardingScreen["kind"] {
+  return screen.kind === "install-failure" ? (screen.retry ?? "install-needed") : screen.kind;
+}
+
+/**
  * State machine owner for the onboarding / repair surface.
  *
  * Screens:
@@ -55,16 +65,6 @@ interface Props {
  * but `reboot-required` writes through to `store/onboardingPersistedStore`
  * so it survives quit-and-relaunch.
  */
-/**
- * The gate decision a screen stands for. An install failure is the screen
- * its Try Again returns to: the gate never decides on a failure itself, so
- * a failure restored from sessionStorage, followed by the gate deciding the
- * install is still needed, is no change and the failure stays up.
- */
-function gateDecision(screen: OnboardingScreen): OnboardingScreen["kind"] {
-  return screen.kind === "install-failure" ? (screen.retry ?? "install-needed") : screen.kind;
-}
-
 export function OnboardingSurface({
   gateScreen,
   onDismiss,
@@ -81,10 +81,22 @@ export function OnboardingSurface({
   // undo a local transition such as install-needed → install-failure. The
   // gate holds still while an install is in flight (`onInstallingChange`).
   const [followedGateScreen, setFollowedGateScreen] = useState(gateScreen);
+  const [followCount, setFollowCount] = useState(0);
   if (gateDecision(gateScreen) !== gateDecision(followedGateScreen)) {
     setFollowedGateScreen(gateScreen);
     setScreen(gateScreen);
+    setFollowCount((n) => n + 1);
   }
+  // After following, sessionStorage must hold the new screen (or nothing),
+  // not the one it replaced: a webview reload rehydrates whatever is there
+  // and skips the gate's first check, so a stale failure would come back.
+  // Not on mount — the gate's first screen is already what's persisted, or
+  // recomputed on the next reload.
+  useEffect(() => {
+    if (followCount === 0) return;
+    clearPersistedScreen();
+    persistScreen(followedGateScreen);
+  }, [followCount, followedGateScreen]);
 
   // Wrap setScreen so every transition keeps sessionStorage in sync.
   // `persistScreen` writes only for terminal screens; `clearPersistedScreen`

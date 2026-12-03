@@ -295,6 +295,10 @@ enum RebootPendingStatus {
 /// The reboot-pending rule. `current_boot` is [`boot_timestamp_secs`]; when
 /// it is `0` (unreadable) a record stays pending — keeping the engine off a
 /// driver that may not be loaded yet is safer than starting it.
+///
+/// This is the only copy: the frontend asks `get_reboot_pending`, and its
+/// tests' fake backend answers with a configured boolean rather than
+/// re-implementing the rule, so the cases are tested here.
 fn reboot_pending_status(record: Option<&RebootPending>, current_boot: i64) -> RebootPendingStatus {
     match record {
         None => RebootPendingStatus::NotPending,
@@ -357,55 +361,71 @@ fn mark_reboot_pending_file(path: &Path, current_boot: i64) -> Result<(), String
     )
 }
 
-/// Set the engine's flag; returns whether it changed.
-fn set_engine_reboot_pending(state: &AudioEngineState, pending: bool) -> bool {
-    if state.is_reboot_pending() == pending {
-        return false;
+/// Combine the file's answer with the engine's flag and raise the flag to
+/// match; returns `(pending, flag_changed)`.
+///
+/// The flag is never lowered here. The boot time can't change while the app
+/// runs, so a reboot that was pending at startup or got marked since is still
+/// pending; a record that now reads as "not pending" can only have gone
+/// missing (e.g. the write in `mark_reboot_pending` failed), and that must
+/// neither unblock the engine nor take the user off the reboot prompt. The
+/// flag starts from the startup seed, which applies the same rule.
+fn reconcile_engine_reboot_pending(state: &AudioEngineState, from_file: bool) -> (bool, bool) {
+    if state.is_reboot_pending() {
+        return (true, false);
     }
-    state.set_reboot_pending(pending);
-    log::debug!("reboot_pending = {pending}");
-    true
+    if from_file {
+        state.set_reboot_pending(true);
+        log::debug!("reboot_pending = true");
+        return (true, true);
+    }
+    (false, false)
 }
 
-fn sync_engine_reboot_pending<R: Runtime>(app: &AppHandle<R>, handle: &EngineHandle, pending: bool) {
-    if set_engine_reboot_pending(&handle.state, pending) {
-        // Re-resolve the tray now so the yellow reboot-pending overlay (and
-        // its tooltip) follows without waiting for the next engine-state
-        // update.
+/// Re-resolve the tray so the yellow reboot-pending overlay (and its
+/// tooltip) appears without waiting for the next engine-state update.
+fn refresh_tray<R: Runtime>(app: &AppHandle<R>, flag_changed: bool) {
+    if flag_changed {
         crate::tray::refresh_tray_for_reboot_pending_change(app);
     }
 }
 
 /// Whether the user still has to reboot after installing or updating the
-/// driver. Called by the onboarding gate on every evaluation; also brings
-/// the engine's `reboot_pending` atomic in line with the answer and removes
-/// the record once the Mac has rebooted.
+/// driver. Called by the onboarding gate on every evaluation. Removes the
+/// record once the Mac has rebooted, and raises the engine's
+/// `reboot_pending` flag when the record says pending; an engine flag that
+/// is already set keeps the answer `true` (see
+/// [`reconcile_engine_reboot_pending`]).
 #[tauri::command]
 pub fn get_reboot_pending<R: Runtime>(
     app: AppHandle<R>,
     handle: tauri::State<'_, EngineHandle>,
 ) -> bool {
-    let pending = match onboarding_state_path(&app) {
+    let from_file = match onboarding_state_path(&app) {
         Ok(path) => resolve_reboot_pending_file(&path, boot_timestamp_secs()),
         Err(e) => {
             log::warn!("get_reboot_pending: {e}");
             false
         }
     };
-    sync_engine_reboot_pending(&app, &handle, pending);
+    let (pending, flag_changed) = reconcile_engine_reboot_pending(&handle.state, from_file);
+    refresh_tray(&app, flag_changed);
     pending
 }
 
 /// Record that a reboot is pending on the current boot (after a driver
-/// install or update, and again when the user picks Later). The engine is
-/// blocked even if the file can't be written; the error is returned for
-/// logging.
+/// install or update, and again when the user picks Later). The engine flag
+/// is raised first, so even if the file can't be written the engine stays
+/// blocked and `get_reboot_pending` keeps answering `true` until the app
+/// quits; only the record's survival across a relaunch is lost. The write
+/// error is returned for logging.
 #[tauri::command]
 pub fn mark_reboot_pending<R: Runtime>(
     app: AppHandle<R>,
     handle: tauri::State<'_, EngineHandle>,
 ) -> Result<(), String> {
-    sync_engine_reboot_pending(&app, &handle, true);
+    let (_, flag_changed) = reconcile_engine_reboot_pending(&handle.state, true);
+    refresh_tray(&app, flag_changed);
     mark_reboot_pending_file(&onboarding_state_path(&app)?, boot_timestamp_secs())
 }
 
@@ -891,14 +911,32 @@ mod tests {
     }
 
     #[test]
-    fn engine_flag_follows_the_answer_both_ways() {
+    fn engine_flag_is_raised_by_a_pending_record() {
         let state = AudioEngineState::new();
-        assert!(set_engine_reboot_pending(&state, true));
-        assert!(state.is_reboot_pending());
-        assert!(!set_engine_reboot_pending(&state, true));
-        assert!(set_engine_reboot_pending(&state, false));
+        assert_eq!(reconcile_engine_reboot_pending(&state, false), (false, false));
         assert!(!state.is_reboot_pending());
-        assert!(!set_engine_reboot_pending(&state, false));
+        assert_eq!(reconcile_engine_reboot_pending(&state, true), (true, true));
+        assert!(state.is_reboot_pending());
+        assert_eq!(reconcile_engine_reboot_pending(&state, true), (true, false));
+    }
+
+    /// `mark_reboot_pending` raised the flag but its write failed: the file
+    /// has no record, and the engine stays blocked with the answer `true`.
+    #[test]
+    fn a_missing_record_does_not_unblock_the_engine() {
+        let dir = tempfile::tempdir().unwrap();
+        // A directory where the file should be: every write fails.
+        let path = dir.path().join("onboarding-state.json");
+        std::fs::create_dir(&path).unwrap();
+        let state = AudioEngineState::new();
+
+        assert_eq!(reconcile_engine_reboot_pending(&state, true), (true, true));
+        assert!(mark_reboot_pending_file(&path, 1_000).is_err());
+
+        let from_file = resolve_reboot_pending_file(&path, 1_000);
+        assert!(!from_file);
+        assert_eq!(reconcile_engine_reboot_pending(&state, from_file), (true, false));
+        assert!(state.is_reboot_pending());
     }
 
     fn state_file(contents: Option<&str>) -> (tempfile::TempDir, PathBuf) {
