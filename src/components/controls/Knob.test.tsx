@@ -103,6 +103,89 @@ describe("Knob", () => {
     expect(lastValue).toBe(100);
   });
 
+  describe("window drag listeners", () => {
+    /** Sorted mousemove/mouseup event types the spy saw. */
+    const dragListenerTypes = (spy: { mock: { calls: unknown[][] } }): string[] =>
+      spy.mock.calls
+        .map(([type]) => String(type))
+        .filter((type) => type === "mousemove" || type === "mouseup")
+        .sort();
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it("are not attached by rendering or re-rendering", () => {
+      const add = vi.spyOn(window, "addEventListener");
+      const remove = vi.spyOn(window, "removeEventListener");
+      const { rerender } = render(
+        <Knob label="Gain" value={10} min={0} max={100} defaultValue={50} onChange={() => {}} />,
+      );
+      // A fresh inline onChange each render used to re-subscribe.
+      for (let v = 11; v < 15; v++) {
+        rerender(
+          <Knob label="Gain" value={v} min={0} max={100} defaultValue={50} onChange={() => {}} />,
+        );
+      }
+      expect(dragListenerTypes(add)).toEqual([]);
+      expect(dragListenerTypes(remove)).toEqual([]);
+    });
+
+    it("are attached on mousedown and removed on mouseup", () => {
+      const add = vi.spyOn(window, "addEventListener");
+      const remove = vi.spyOn(window, "removeEventListener");
+      const onChange = vi.fn();
+      const { container } = render(
+        <Knob label="Gain" value={50} min={0} max={100} defaultValue={50} onChange={onChange} />,
+      );
+      const svg = container.querySelector("svg");
+      if (!svg) throw new Error("SVG not found");
+
+      fireEvent.mouseDown(svg, { clientY: 200 });
+      expect(dragListenerTypes(add)).toEqual(["mousemove", "mouseup"]);
+
+      fireEvent.mouseUp(window);
+      expect(dragListenerTypes(remove)).toEqual(["mousemove", "mouseup"]);
+
+      // No longer dragging: further moves are ignored.
+      fireEvent.mouseMove(window, { clientY: 0 });
+      expect(onChange).not.toHaveBeenCalled();
+    });
+
+    it("are removed when the knob unmounts mid-drag", () => {
+      const remove = vi.spyOn(window, "removeEventListener");
+      const onChange = vi.fn();
+      const { container, unmount } = render(
+        <Knob label="Gain" value={50} min={0} max={100} defaultValue={50} onChange={onChange} />,
+      );
+      const svg = container.querySelector("svg");
+      if (!svg) throw new Error("SVG not found");
+
+      fireEvent.mouseDown(svg, { clientY: 200 });
+      unmount();
+      expect(dragListenerTypes(remove)).toEqual(["mousemove", "mouseup"]);
+      fireEvent.mouseMove(window, { clientY: 0 });
+      expect(onChange).not.toHaveBeenCalled();
+    });
+
+    it("use the latest onChange when the parent re-renders mid-drag", () => {
+      const first = vi.fn();
+      const second = vi.fn();
+      const { container, rerender } = render(
+        <Knob label="Gain" value={50} min={0} max={100} defaultValue={50} onChange={first} />,
+      );
+      const svg = container.querySelector("svg");
+      if (!svg) throw new Error("SVG not found");
+
+      fireEvent.mouseDown(svg, { clientY: 200 });
+      rerender(<Knob label="Gain" value={50} min={0} max={100} defaultValue={50} onChange={second} />);
+      fireEvent.mouseMove(window, { clientY: 100 });
+      expect(first).not.toHaveBeenCalled();
+      expect(second).toHaveBeenCalledWith(100);
+      fireEvent.mouseUp(window);
+    });
+  });
+
   it("clicking value text enters edit mode with an input field", () => {
     const { getByText, container } = render(
       <Knob label="Gain" value={5.2} min={0} max={10} defaultValue={5} onChange={() => {}} unit="dB" />,

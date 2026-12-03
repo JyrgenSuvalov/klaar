@@ -110,11 +110,9 @@ export function Knob({
   const inputRef = useRef<HTMLInputElement>(null);
   const [editing, setEditing] = useState(false);
   const [editText, setEditText] = useState("");
-  const dragState = useRef<{
-    startY: number;
-    startValue: number;
-    active: boolean;
-  } | null>(null);
+  const dragState = useRef<{ startValue: number } | null>(null);
+  // Removes the window drag listeners; set only while a drag is in progress.
+  const endDragRef = useRef<(() => void) | null>(null);
 
   const cx = size / 2;
   const cy = size / 2;
@@ -169,14 +167,41 @@ export function Knob({
     [max, min, onChange, scale, step, value],
   );
 
+  // The window listeners outlive the render that attached them, so they call
+  // the latest `applyDelta` (fresh min/max/onChange) through a ref.
+  const applyDeltaRef = useRef(applyDelta);
+  useEffect(() => {
+    applyDeltaRef.current = applyDelta;
+  }, [applyDelta]);
+
+  // Window drag listeners exist only between mousedown and mouseup, so idle
+  // knobs cost nothing and re-renders never re-subscribe.
   const onMouseDown = useCallback(
     (e: React.MouseEvent<SVGSVGElement>) => {
       if (disabled) return;
       e.preventDefault();
-      dragState.current = { startY: e.clientY, startValue: value, active: true };
+      endDragRef.current?.();
+      const startY = e.clientY;
+      dragState.current = { startValue: value };
+
+      const onMove = (ev: MouseEvent) => {
+        applyDeltaRef.current(ev.clientY - startY, ev.shiftKey);
+      };
+      const endDrag = () => {
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", endDrag);
+        dragState.current = null;
+        endDragRef.current = null;
+      };
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", endDrag);
+      endDragRef.current = endDrag;
     },
     [disabled, value],
   );
+
+  // Unmounting mid-drag must not leak the window listeners.
+  useEffect(() => () => endDragRef.current?.(), []);
 
   const onDoubleClick = useCallback(
     (e: React.MouseEvent) => {
@@ -241,26 +266,6 @@ export function Knob({
       inputRef.current.select();
     }
   }, [editing]);
-
-  // Global mouse move / up handlers attached once drag starts
-  useEffect(() => {
-    const onMove = (e: MouseEvent) => {
-      if (!dragState.current?.active) return;
-      const dy = e.clientY - dragState.current.startY;
-      applyDelta(dy, e.shiftKey);
-    };
-
-    const onUp = () => {
-      if (dragState.current) dragState.current.active = false;
-    };
-
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
-    return () => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
-    };
-  }, [applyDelta]);
 
   // Fixed column width so knobs align identically across panels regardless
   // of label or value-text length. The SVG centers in this column; label and
