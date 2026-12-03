@@ -1,9 +1,12 @@
 /**
  * Client-side biquad frequency response calculation.
  *
- * Implements the RBJ Audio EQ Cookbook formulas (Robert Bristow-Johnson).
- * Matches the Rust backend's biquad implementation exactly so the visual
- * curve reflects what the audio engine is doing.
+ * Implements the RBJ Audio EQ Cookbook formulas (Robert Bristow-Johnson)
+ * exactly as `src-tauri/src/dsp/biquad.rs` (`Coeffs::compute`) and
+ * `src-tauri/src/dsp/parametric_eq.rs` (48 dB/oct stage Qs) do, including
+ * their input guards, so the drawn curve is the response the engine applies.
+ * `eqMath.test.ts` checks this against reference values generated from the
+ * Rust implementation; change both sides together.
  *
  * All formulas: https://www.w3.org/TR/audio-eq-cookbook/
  */
@@ -52,11 +55,16 @@ export function computeCoeffs(
   q: number,
   sampleRate: number,
 ): BiquadCoeffs {
-  const w0 = (2 * Math.PI * frequency) / sampleRate;
+  // Same degenerate-input guards as the Rust side: keep the corner below
+  // Nyquist and Q strictly positive so alpha stays finite.
+  const freq = Math.min(Math.max(frequency, 1), sampleRate * 0.499);
+  const qSafe = Math.max(q, 0.001);
+
+  const w0 = (2 * Math.PI * freq) / sampleRate;
   const cos_w0 = Math.cos(w0);
   const sin_w0 = Math.sin(w0);
   const A = Math.pow(10, gain / 40); // linear amplitude (for peaking/shelf)
-  const alpha = sin_w0 / (2 * q);
+  const alpha = sin_w0 / (2 * qSafe);
 
   let b0: number, b1: number, b2: number, a0: number, a1: number, a2: number;
 
@@ -90,25 +98,29 @@ export function computeCoeffs(
       break;
     }
     case "highShelf": {
+      // Q form (2·√A·α), not the shelf-slope form: the engine treats the
+      // band's Q as a true Q, and the slope form's square root goes
+      // negative for Q > 1.
       const sqrtA = Math.sqrt(A);
-      const alpha_s = (sin_w0 / 2) * Math.sqrt((A + 1 / A) * (1 / q - 1) + 2);
-      b0 = A * (A + 1 + (A - 1) * cos_w0 + 2 * sqrtA * alpha_s);
+      b0 = A * (A + 1 + (A - 1) * cos_w0 + 2 * sqrtA * alpha);
       b1 = -2 * A * (A - 1 + (A + 1) * cos_w0);
-      b2 = A * (A + 1 + (A - 1) * cos_w0 - 2 * sqrtA * alpha_s);
-      a0 = A + 1 - (A - 1) * cos_w0 + 2 * sqrtA * alpha_s;
+      b2 = A * (A + 1 + (A - 1) * cos_w0 - 2 * sqrtA * alpha);
+      a0 = A + 1 - (A - 1) * cos_w0 + 2 * sqrtA * alpha;
       a1 = 2 * (A - 1 - (A + 1) * cos_w0);
-      a2 = A + 1 - (A - 1) * cos_w0 - 2 * sqrtA * alpha_s;
+      a2 = A + 1 - (A - 1) * cos_w0 - 2 * sqrtA * alpha;
       break;
     }
     case "lowShelf": {
+      // Q form (2·√A·α), not the shelf-slope form: the engine treats the
+      // band's Q as a true Q, and the slope form's square root goes
+      // negative for Q > 1.
       const sqrtA = Math.sqrt(A);
-      const alpha_s = (sin_w0 / 2) * Math.sqrt((A + 1 / A) * (1 / q - 1) + 2);
-      b0 = A * (A + 1 - (A - 1) * cos_w0 + 2 * sqrtA * alpha_s);
+      b0 = A * (A + 1 - (A - 1) * cos_w0 + 2 * sqrtA * alpha);
       b1 = 2 * A * (A - 1 - (A + 1) * cos_w0);
-      b2 = A * (A + 1 - (A - 1) * cos_w0 - 2 * sqrtA * alpha_s);
-      a0 = A + 1 + (A - 1) * cos_w0 + 2 * sqrtA * alpha_s;
+      b2 = A * (A + 1 - (A - 1) * cos_w0 - 2 * sqrtA * alpha);
+      a0 = A + 1 + (A - 1) * cos_w0 + 2 * sqrtA * alpha;
       a1 = -2 * (A - 1 + (A + 1) * cos_w0);
-      a2 = A + 1 + (A - 1) * cos_w0 - 2 * sqrtA * alpha_s;
+      a2 = A + 1 + (A - 1) * cos_w0 - 2 * sqrtA * alpha;
       break;
     }
     case "highPass48":
@@ -125,6 +137,9 @@ export function computeCoeffs(
 
   return { b0, b1, b2, a0, a1, a2 };
 }
+
+/** Linear magnitude floor (-300 dB) for exact response zeros. */
+const MAGNITUDE_FLOOR = 1e-15;
 
 /**
  * Evaluate the magnitude response (in dB) at a single normalised frequency ω.
@@ -159,7 +174,9 @@ export function magnitudeResponseAtFreq(
 
   if (denMag < 1e-12) return 0;
 
-  return 20 * Math.log10(numMag / denMag);
+  // A response zero (e.g. a low-pass evaluated at Nyquist) would give
+  // -Infinity; floor it so summed curves stay finite.
+  return 20 * Math.log10(Math.max(numMag / denMag, MAGNITUDE_FLOOR));
 }
 
 /**
