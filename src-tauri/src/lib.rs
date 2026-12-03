@@ -1,6 +1,7 @@
 mod audio_engine;
 mod commands;
 mod constants;
+mod debounced_worker;
 mod device_change_listener;
 mod device_format_listener;
 mod device_manager;
@@ -306,9 +307,9 @@ pub fn run() {
                 let app_handle = app.handle().clone();
                 match device_change_listener::DeviceChangeListener::new(move || {
                     log::info!("CoreAudio device list changed — notifying frontend");
-                    use tauri::Emitter;
-                    let _ = app_handle.emit("audio://devices-changed", ());
-
+                    // Reconcile before announcing the new device list, so a
+                    // removal's disconnect event reaches the frontend before
+                    // the devices-changed event that may trigger a reconnect.
                     reconcile_selected_devices(&app_handle);
 
                     // Re-sync the per-device SR listeners against the fresh
@@ -324,6 +325,9 @@ pub fn run() {
                             ),
                         }
                     }
+
+                    use tauri::Emitter;
+                    let _ = app_handle.emit("audio://devices-changed", ());
                 }) {
                     Ok(listener) => {
                         app.manage(listener);
