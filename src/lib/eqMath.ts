@@ -2,16 +2,19 @@
  * Client-side biquad frequency response calculation.
  *
  * Implements the RBJ Audio EQ Cookbook formulas (Robert Bristow-Johnson)
- * exactly as `src-tauri/src/dsp/biquad.rs` (`Coeffs::compute`) and
- * `src-tauri/src/dsp/parametric_eq.rs` (48 dB/oct stage Qs) do, including
- * their input guards, so the drawn curve is the response the engine applies.
- * `eqMath.test.ts` checks this against reference values generated from the
- * Rust implementation; change both sides together.
+ * the same way as `src-tauri/src/dsp/biquad.rs` (`Coeffs::compute`) and
+ * `src-tauri/src/dsp/parametric_eq.rs` (48 dB/oct stage Qs), including their
+ * input guards, so the drawn curve is the response the engine applies when
+ * evaluated at the engine's sample rate (see `engineSampleRate`). The engine
+ * computes in f32 and this in f64, so results agree to rounding everywhere
+ * the curve is visible. `eqMath.test.ts` checks this against reference values
+ * generated from the Rust implementation; change both sides together.
  *
  * All formulas: https://www.w3.org/TR/audio-eq-cookbook/
  */
 
 import type { FilterType } from "@/store/dspStore";
+import type { AudioDevice } from "@/store/engineStore";
 
 // ── Butterworth constants ─────────────────────────────────────────────────
 
@@ -252,4 +255,25 @@ export function combinedMagnitudeResponse(
   }
 
   return result;
+}
+
+// ── Sample rate ────────────────────────────────────────────────────────────
+
+/** Rate the curve is evaluated at until the engine's rate is known. */
+export const FALLBACK_SAMPLE_RATE = 48000;
+
+/**
+ * Sample rate the engine processes at, for evaluating the curve. The engine
+ * runs at the selected input device's nominal rate (it refuses to start when
+ * input and output rates differ), and the device list is re-read whenever a
+ * device's rate changes, so the selected device's reported rate tracks the
+ * engine's. Falls back to 48 kHz when no device is selected or its rate is
+ * unknown.
+ */
+export function engineSampleRate(
+  inputDevices: readonly AudioDevice[],
+  selectedInputUid: string | null,
+): number {
+  const rate = inputDevices.find((d) => d.id === selectedInputUid)?.sampleRate ?? 0;
+  return Number.isFinite(rate) && rate > 0 ? rate : FALLBACK_SAMPLE_RATE;
 }

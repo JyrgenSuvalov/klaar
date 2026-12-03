@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { FilterType } from "@/store/dspStore";
+import type { AudioDevice } from "@/store/engineStore";
 import {
+  FALLBACK_SAMPLE_RATE,
   combinedMagnitudeResponse,
   computeCoeffs,
+  engineSampleRate,
   logSpacedFreqs,
 } from "./eqMath";
 
@@ -128,5 +131,23 @@ describe("eqMath stays finite", () => {
         }
       }
     }
+  });
+});
+
+describe("engineSampleRate", () => {
+  const devices: AudioDevice[] = [
+    { id: "builtin", name: "MacBook Pro Microphone", sampleRate: 48000, channels: 1 },
+    { id: "usb", name: "USB Interface", sampleRate: 44100, channels: 2 },
+    { id: "broken", name: "Unreadable", sampleRate: 0, channels: 1 },
+  ];
+
+  it("uses the selected input device's rate", () => {
+    expect(engineSampleRate(devices, "usb")).toBe(44100);
+  });
+
+  it("falls back when nothing is selected, the device is gone, or its rate is unknown", () => {
+    expect(engineSampleRate(devices, null)).toBe(FALLBACK_SAMPLE_RATE);
+    expect(engineSampleRate(devices, "unplugged")).toBe(FALLBACK_SAMPLE_RATE);
+    expect(engineSampleRate(devices, "broken")).toBe(FALLBACK_SAMPLE_RATE);
   });
 });

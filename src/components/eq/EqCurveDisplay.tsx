@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { combinedMagnitudeResponse, logSpacedFreqs } from "@/lib/eqMath";
+import { combinedMagnitudeResponse, engineSampleRate, logSpacedFreqs } from "@/lib/eqMath";
 import type { EqBand } from "@/store/dspStore";
+import { useEngineStore } from "@/store/engineStore";
 import { a11y } from "@/i18n/a11yStrings";
 import { BAND_COLORS } from "@/components/eq/bandColors";
 
@@ -12,7 +13,6 @@ const FREQ_MAX = 20000;
 const DB_MAX = 24;
 const DB_MIN = -24;
 const CURVE_POINTS = 512;
-const SAMPLE_RATE = 48000;
 
 // ── CSS-var → canvas colour bridge ────────────────────────────────────────
 //
@@ -256,8 +256,10 @@ export function EqCurveDisplay({
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const bandsRef = useRef(bands);
+  const sampleRate = useEngineStore((s) => engineSampleRate(s.inputDevices, s.selectedInputUid));
+  const sampleRateRef = useRef(sampleRate);
   const rafRef = useRef<number>(0);
-  // Memoised frequency response — recomputed only when bands change, not every frame
+  // Memoised frequency response — recomputed only when bands or rate change, not every frame
   const magnitudesRef = useRef<number[]>([]);
   // Spectrum data — polled at ~30 fps, stays in a ref (no React re-renders)
   const spectrumRef = useRef<number[]>(new Array<number>(SPECTRUM_BANDS).fill(SPECTRUM_DB_FLOOR));
@@ -277,11 +279,13 @@ export function EqCurveDisplay({
     bandsRef.current = bands;
   }, [bands]);
 
-  // Recompute frequency response only when bands change (not every RAF frame)
+  // Recompute frequency response only when bands or the engine rate change
+  // (not every RAF frame)
   useEffect(() => {
+    sampleRateRef.current = sampleRate;
     const freqs = logSpacedFreqs(FREQ_MIN, FREQ_MAX, CURVE_POINTS);
-    magnitudesRef.current = combinedMagnitudeResponse(bands, freqs, SAMPLE_RATE);
-  }, [bands]);
+    magnitudesRef.current = combinedMagnitudeResponse(bands, freqs, sampleRate);
+  }, [bands, sampleRate]);
 
   // ── Drawing ──────────────────────────────────────────────────────────────
 
@@ -401,10 +405,10 @@ export function EqCurveDisplay({
       // ── Curve ───────────────────────────────────────────────────────────
 
       const currentBands = bandsRef.current;
-      // Use pre-computed magnitudes (recomputed by useEffect when bands change, not every frame)
+      // Use pre-computed magnitudes (recomputed by useEffect when bands or rate change, not every frame)
       const magnitudes = magnitudesRef.current.length > 0
         ? magnitudesRef.current
-        : combinedMagnitudeResponse(currentBands, freqs, SAMPLE_RATE);
+        : combinedMagnitudeResponse(currentBands, freqs, sampleRateRef.current);
 
       ctx.beginPath();
       ctx.strokeStyle = eqCurveSolid;
