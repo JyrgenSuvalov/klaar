@@ -19,7 +19,6 @@
 use std::sync::Arc;
 use crate::dsp::params::DspParams;
 use crate::dsp::biquad::sanitise;
-use crate::dsp::AudioProcessor;
 use crate::dsp::units::{db_to_linear, linear_to_db_detector, time_coeff};
 
 /// Release of the peak envelope detector. Short so the audible release
@@ -28,7 +27,6 @@ const ENVELOPE_RELEASE_MS: f32 = 5.0;
 
 pub struct Compressor {
     params: Arc<DspParams>,
-    sample_rate: f32,
 
     /// Envelope follower state (linear amplitude)
     envelope: f32,
@@ -40,10 +38,9 @@ pub struct Compressor {
 }
 
 impl Compressor {
-    pub fn new(params: Arc<DspParams>, sample_rate: f32) -> Self {
+    pub fn new(params: Arc<DspParams>) -> Self {
         Self {
             params,
-            sample_rate,
             envelope: 0.0,
             gain_reduction_db: 0.0,
             last_gain_reduction_db: 0.0,
@@ -51,9 +48,10 @@ impl Compressor {
     }
 }
 
-impl AudioProcessor for Compressor {
-    fn process(&mut self, buffer: &mut [f32], sample_rate: f32) {
-        self.sample_rate = sample_rate;
+impl Compressor {
+    /// Process `buffer` in place at `sample_rate`. Real-time safe: no
+    /// allocation, no locks, bounded time.
+    pub fn process(&mut self, buffer: &mut [f32], sample_rate: f32) {
 
         // Read parameters once per buffer
         let threshold_db = self.params.comp_threshold();
@@ -108,11 +106,6 @@ impl AudioProcessor for Compressor {
         self.last_gain_reduction_db = max_reduction_db;
     }
 
-    fn reset(&mut self) {
-        self.envelope = 0.0;
-        self.gain_reduction_db = 0.0;
-        self.last_gain_reduction_db = 0.0;
-    }
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -133,7 +126,7 @@ mod tests {
         DspParams::set_f32(&params.comp_attack, attack_ms);
         DspParams::set_f32(&params.comp_release, release_ms);
         DspParams::set_f32(&params.comp_makeup, makeup_db);
-        Compressor::new(params, SR)
+        Compressor::new(params)
     }
 
     fn dc_signal(amp: f32, n: usize) -> Vec<f32> {

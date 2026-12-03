@@ -18,7 +18,6 @@ pub mod settings_manager;
 mod tray;
 mod update_check;
 mod util;
-mod window_readiness;
 mod window_show;
 
 use std::sync::{Arc, Mutex};
@@ -26,23 +25,23 @@ use tauri::Manager;
 
 use commands::driver::{
     get_bundled_driver_version, get_installed_driver_version, install_driver,
-    is_driver_file_present, is_driver_installed, uninstall_driver,
+    is_driver_file_present, is_driver_installed,
 };
-use commands::mute::{get_hotkey_warning, get_mute_state, set_mute, toggle_mute};
+use commands::mute::{get_hotkey_warning, get_mute_state, toggle_mute};
 use commands::system::{
     collect_coreaudio_diagnostics, get_app_version, get_boot_timestamp,
     get_microphone_authorization_status, get_min_driver_version, open_privacy_microphone_settings,
-    read_onboarding_state, report_frontend_error, request_reboot, restart_mac,
+    read_onboarding_state, report_frontend_error, request_reboot,
     seed_reboot_pending_from_disk, set_reboot_pending, write_onboarding_state,
 };
 use update_check::{check_for_app_update, get_update_status};
 use commands::{
-    delete_profile, delete_recording, frontend_ready, get_meters, get_processing_enabled,
+    delete_profile, delete_recording, get_meters,
     get_settings, get_spectrum, list_input_devices, list_output_devices, list_profiles,
     load_profile, play_recording, poll_playback, restore_session, save_profile, set_auto_launch, set_bypass,
     set_eq_band, set_input_device, set_param,
     set_processing_enabled, start_recording, stop_playback,
-    stop_recording, update_profile, EngineHandle, StopReason,
+    stop_recording, update_profile, EngineHandle, RunSnapshot, StopReason,
 };
 use dsp::DspParams;
 use engine_state::AudioEngineState;
@@ -51,7 +50,6 @@ use recording_manager::RecordingManager;
 use settings_manager::SettingsManager;
 use tray::init_tray;
 use util::launch_mode::should_show_on_cold_launch;
-use window_readiness::WindowReadiness;
 use window_show::{attach_window_handlers, show_main_window};
 
 /// Schema version for the LaunchAgent `ProgramArguments` we expect to
@@ -78,22 +76,30 @@ fn reconcile_selected_devices(app_handle: &tauri::AppHandle) {
         return;
     };
 
-    let input_missing = device_manager::validate_device_uid(&run.input_uid, true).is_err();
-    let output_missing = device_manager::validate_device_uid(&run.output_uid, false).is_err();
+    if run_lost_a_device(&run, |uid, is_input| {
+        device_manager::validate_device_uid(uid, is_input).is_ok()
+    }) {
+        engine_handle.stop(app_handle, Some(run.generation), StopReason::DeviceRemoved);
+    }
+}
 
+/// Whether the run's input or output device is no longer present, according
+/// to `present(uid, is_input)`.
+fn run_lost_a_device(run: &RunSnapshot, present: impl Fn(&str, bool) -> bool) -> bool {
+    let input_missing = !present(&run.input_uid, true);
+    let output_missing = !present(&run.output_uid, false);
     if input_missing || output_missing {
         log::warn!(
             "In-use device removed (input_missing={input_missing}, output_missing={output_missing})"
         );
-        engine_handle.stop(app_handle, Some(run.generation), StopReason::DeviceRemoved);
     }
+    input_missing || output_missing
 }
 
 /// Whether any freshly read device rate differs from the engine's rate.
 ///
 /// A read error is "no change, retry next debounce window" rather than a
-/// mismatch — AMS occasionally reports stale values during a transition
-/// (decision D3 / requirement 3.3).
+/// mismatch — AMS occasionally reports stale values during a transition.
 fn sample_rate_drifted(engine_sr: u32, device_rates: &[(&str, Result<f64, String>)]) -> bool {
     let mut drift = false;
     for (uid, rate) in device_rates {
@@ -117,8 +123,7 @@ fn sample_rate_drifted(engine_sr: u32, device_rates: &[(&str, Result<f64, String
 
 /// If the engine is running and the nominal sample rate of either in-use
 /// device differs from the engine's negotiated SR, stop the engine so the
-/// frontend's auto-reconnect path can restart it at the fresh rate
-/// (decision D4 of `detect-sample-rate-changes`).
+/// frontend's auto-reconnect path can restart it at the fresh rate.
 fn check_selected_sample_rate_drift(app_handle: &tauri::AppHandle) {
     let engine_handle: tauri::State<'_, EngineHandle> = app_handle.state();
     let Some(run) = engine_handle.running_snapshot() else {
@@ -135,7 +140,6 @@ fn check_selected_sample_rate_drift(app_handle: &tauri::AppHandle) {
     }
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     if let Err(e) = logging::init_logging() {
         eprintln!("Failed to initialise logging: {}", e);
@@ -153,8 +157,8 @@ pub fn run() {
         // The cold-launch branch in `setup()` decides whether to show
         // the window based on launch context (autostart vs. manual) —
         // restoring visibility from the previous session would override
-        // that and re-surface the window after an autostart, which is
-        // exactly the white-screen bug we're fixing.
+        // that and re-surface the window after an autostart, where the
+        // early-login webview often comes up as a blank white surface.
         .plugin(
             tauri_plugin_window_state::Builder::default()
                 .with_state_flags(
@@ -211,11 +215,6 @@ pub fn run() {
             app.manage(Mutex::new(profile_mgr));
             app.manage(Mutex::new(recording_mgr));
             app.manage(settings_mgr);
-            // Tracks first-paint readiness of the main webview, scoped
-            // to a generation counter that disambiguates concurrent
-            // show cycles. Read by `show_main_window`'s watchdog and
-            // written by the `frontend_ready` IPC handler.
-            app.manage(WindowReadiness::new());
 
             // ── LaunchAgent argument migration ──────────────────────────
             // If the user already had auto-launch enabled under a previous
@@ -319,7 +318,7 @@ pub fn run() {
             //   1. If engine is running and an in-use device's SR drifted
             //      from the engine's negotiated SR, stop the engine so the
             //      frontend's auto-reconnect path can restart it cleanly at
-            //      the new rate (decision D4).
+            //      the new rate.
             //   2. Run the standard `reconcile_selected_devices` check.
             //   3. Emit `audio://devices-changed` so the frontend re-enumerates
             //      and (if appropriate) auto-reconnects — this clears a stuck
@@ -376,17 +375,9 @@ pub fn run() {
 
             init_tray(app.handle())?;
 
-            // Update-check pipeline (Rust-owned). When `update_check::ENABLED`
-            // is `false`, this only registers the managed handle so the IPC
-            // commands can return the canonical "disabled" error — no
-            // triggers, no network. When `true`, T1 (launch grace) and
-            // T3 (NSWorkspace wake) are wired up here and run for the
-            // remainder of the process lifetime.
+            // Update-check pipeline: registers the managed handle and, when
+            // `update_check::ENABLED`, the launch / wake / periodic triggers.
             update_check::register(app.handle());
-            // Initial tray rebuild from the seed state — picks up the
-            // ENABLED-gated layout (omits the "Check for Updates…" item
-            // when disabled).
-            tray::rebuild_for_update_status(app.handle(), &update_check::UpdateStatus::Idle);
 
             // ── Global mute hotkey (Ctrl+Shift+M) ───────────────────────
             // Registered AFTER the tray + engine handle are live so the
@@ -468,16 +459,12 @@ pub fn run() {
             // once, show/hide as needed".
             //
             // Manual launch (Finder, `open -a`, Raycast, `tauri dev`):
-            // surface the auto-window via `show_main_window`, which
-            // arms the readiness watchdog.
+            // surface the auto-window via `show_main_window`.
             //
             // Login launch (`--launched-at-login`): leave the
             // auto-window hidden. The user reaches the UI by clicking
             // the tray icon. `show_main_window` then calls `show()` +
-            // `set_focus()` on the existing webview — JS loads on
-            // first visibility, and the frontend's focus-change
-            // handler in `main.tsx` fires `frontend_ready` for the
-            // current readiness generation.
+            // `set_focus()` on the existing webview.
             if should_show_on_cold_launch(std::env::args()) {
                 show_main_window(app.handle());
             } else {
@@ -497,7 +484,6 @@ pub fn run() {
             list_output_devices,
             set_input_device,
             set_processing_enabled,
-            get_processing_enabled,
             get_meters,
             get_spectrum,
             set_param,
@@ -526,9 +512,7 @@ pub fn run() {
             get_installed_driver_version,
             get_bundled_driver_version,
             install_driver,
-            uninstall_driver,
             // System / diagnostics / update cache
-            restart_mac,
             collect_coreaudio_diagnostics,
             check_for_app_update,
             get_update_status,
@@ -545,11 +529,8 @@ pub fn run() {
             get_microphone_authorization_status,
             // Frontend error reporting (diagnostics)
             report_frontend_error,
-            // Webview readiness signal (first-paint ack from the React tree)
-            frontend_ready,
             // Global mute
             toggle_mute,
-            set_mute,
             get_mute_state,
             get_hotkey_warning,
         ])
@@ -574,17 +555,15 @@ pub fn run() {
             // Prevent the default "exit on last window destroyed" behaviour.
             //
             // Klaar is a menu-bar app (`LSUIElement=true`), so the tray icon
-            // — not any window — is the persistent surface. The wedged-
-            // webview recovery path explicitly destroys and rebuilds the
-            // `main` window, which momentarily leaves the app with zero
-            // windows; without this guard, Tauri/Wry would tear the app
-            // down before our rebuild lands.
+            // — not any window — is the persistent surface. If the `main`
+            // window is ever destroyed (`show_main_window` rebuilds it on
+            // the next show), the app must keep running with zero windows.
             //
             // We distinguish the two ways `ExitRequested` can fire:
             //   - `code == None`: the runtime is exiting because the
             //     last window closed → prevent.
             //   - `code == Some(_)`: an explicit `app.exit(code)` (tray
-            //     Quit, recovery-failed warning click, etc.) → allow.
+            //     Quit) → allow.
             if let tauri::RunEvent::ExitRequested { api, code, .. } = &event {
                 if code.is_none() {
                     api.prevent_exit();
@@ -600,7 +579,35 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::sample_rate_drifted;
+    use super::{run_lost_a_device, sample_rate_drifted, RunSnapshot};
+
+    fn run() -> RunSnapshot {
+        RunSnapshot {
+            generation: 7,
+            input_uid: "mic".into(),
+            output_uid: "klaar".into(),
+            sample_rate: 48_000,
+        }
+    }
+
+    #[test]
+    fn run_with_both_devices_present_is_kept() {
+        assert!(!run_lost_a_device(&run(), |_, _| true));
+    }
+
+    #[test]
+    fn missing_input_or_output_ends_the_run() {
+        assert!(run_lost_a_device(&run(), |uid, _| uid != "mic"));
+        assert!(run_lost_a_device(&run(), |uid, _| uid != "klaar"));
+    }
+
+    #[test]
+    fn devices_are_looked_up_in_their_own_direction() {
+        // The mic is only valid as an input and the driver only as an
+        // output; asking the other way round would wrongly report a loss.
+        let present = |uid: &str, is_input: bool| (uid == "mic") == is_input;
+        assert!(!run_lost_a_device(&run(), present));
+    }
 
     #[test]
     fn matching_rates_are_not_drift() {

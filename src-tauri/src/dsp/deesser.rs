@@ -23,12 +23,10 @@ use std::sync::atomic::Ordering;
 
 use crate::dsp::params::{DspParams, FilterType};
 use crate::dsp::biquad::{BiquadFilter, Coeffs, sanitise};
-use crate::dsp::AudioProcessor;
 use crate::dsp::units::{db_to_linear, linear_to_db, time_coeff};
 
 pub struct DeEsser {
     params: Arc<DspParams>,
-    sample_rate: f32,
 
     /// Sidechain bandpass filter (detects sibilance)
     sidechain_filter: BiquadFilter,
@@ -57,10 +55,9 @@ pub struct DeEsser {
 }
 
 impl DeEsser {
-    pub fn new(params: Arc<DspParams>, sample_rate: f32) -> Self {
+    pub fn new(params: Arc<DspParams>) -> Self {
         Self {
             params,
-            sample_rate,
             sidechain_filter: BiquadFilter::new(),
             env_db: -120.0,
             cached_freq: 0.0, // force initial filter update
@@ -75,9 +72,10 @@ impl DeEsser {
     }
 }
 
-impl AudioProcessor for DeEsser {
-    fn process(&mut self, buffer: &mut [f32], sample_rate: f32) {
-        self.sample_rate = sample_rate;
+impl DeEsser {
+    /// Process `buffer` in place at `sample_rate`. Real-time safe: no
+    /// allocation, no locks, bounded time.
+    pub fn process(&mut self, buffer: &mut [f32], sample_rate: f32) {
 
         // ── Read parameters once per buffer ──────────────────────────────
         let freq         = self.params.deesser_frequency();
@@ -173,12 +171,6 @@ impl AudioProcessor for DeEsser {
         };
     }
 
-    fn reset(&mut self) {
-        self.sidechain_filter.reset();
-        self.env_db = -120.0;
-        self.last_gain_reduction_db = 0.0;
-        self.last_sidechain_db = -96.0;
-    }
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -198,7 +190,7 @@ mod tests {
         DspParams::set_f32(&params.deesser_ratio, ratio);
         DspParams::set_f32(&params.deesser_attack_ms, 1.0);
         DspParams::set_f32(&params.deesser_release_ms, 50.0);
-        DeEsser::new(params, SR)
+        DeEsser::new(params)
     }
 
     fn sine_wave(freq: f32, n: usize) -> Vec<f32> {
@@ -317,7 +309,7 @@ mod tests {
         DspParams::set_f32(&params.deesser_attack_ms, 10.0);
         DspParams::set_f32(&params.deesser_release_ms, 500.0);
 
-        let mut de = DeEsser::new(params, SR);
+        let mut de = DeEsser::new(params);
 
         // Step from silence to a sustained -6 dBFS sine at the centre. We
         // sample `last_gain_reduction_db` per small buffer so we can trace
@@ -482,7 +474,7 @@ mod tests {
         DspParams::set_f32(&params.deesser_release_ms, 50.0);
         params.bypass_deesser.store(true, Ordering::Relaxed);
 
-        let mut de = DeEsser::new(params, SR);
+        let mut de = DeEsser::new(params);
         let buf_in: Vec<f32> = (0..(SR as usize))
             .map(|i| (2.0 * std::f32::consts::PI * 6000.0 / SR * i as f32).sin())
             .collect();

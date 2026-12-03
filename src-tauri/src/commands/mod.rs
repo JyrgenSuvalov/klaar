@@ -1,17 +1,7 @@
-/// Tauri IPC command handlers for Klaar.
-///
-/// Commands exposed to the frontend:
-///   - list_input_devices / list_output_devices
-///   - set_input_device / set_output_device
-///   - set_processing_enabled / get_processing_enabled
-///   - get_meters
-///   - set_param / set_bypass / set_eq_band
-///   - list_profiles / save_profile / load_profile / update_profile / delete_profile
-///   - get_settings / set_auto_launch / restore_session
-///   - is_driver_file_present / is_driver_installed / get_installed_driver_version
-///   - install_driver / uninstall_driver
-///   - restart_mac / collect_coreaudio_diagnostics
-///   - read_update_cache / write_update_cache / get_min_driver_version
+//! Tauri IPC command handlers for Klaar: devices, engine lifecycle, DSP
+//! parameters, meters, profiles, settings and record/playback. Driver,
+//! mute and system/onboarding commands live in the submodules below; the
+//! registered set is the `generate_handler!` list in `lib.rs`.
 pub mod driver;
 pub mod mute;
 pub mod system;
@@ -30,7 +20,6 @@ use crate::dsp::spectrum::SpectrumReader;
 use crate::profile_manager::{ProfileManager, ProfileSummary, AllDspParams};
 use crate::recording_manager::RecordingManager;
 use crate::settings_manager::{SettingsManager, AppSettings};
-use crate::window_readiness::WindowReadiness;
 
 /// Event telling the frontend the engine stopped because a device it was
 /// using went away (or changed format). The frontend shows the
@@ -224,10 +213,8 @@ pub async fn set_input_device<R: Runtime>(
     try_start_engine(&app, &handle, Some(uid)).await
 }
 
-// NOTE: `set_output_device` was removed when the driver-routing migration
-// landed. The engine is hard-routed to the Klaar virtual driver UID
-// (see `commands::driver::KLAAR_DRIVER_UID`). No output selector exists
-// in the UI.
+// There is no output selector: the engine is hard-routed to the Klaar
+// virtual driver UID (see `commands::driver::KLAAR_DRIVER_UID`).
 
 // ────────────────────────────────────────────────────────────────────────────
 // Processing toggle
@@ -248,22 +235,9 @@ pub fn set_processing_enabled<R: Runtime>(
         log::warn!("Failed to persist processing state to settings: {e}");
     }
 
-    // Update tray icon based on processing + running state
-    let tray_state = if !handle.is_running() {
-        TrayState::Red
-    } else if enabled {
-        TrayState::Green
-    } else {
-        TrayState::Yellow
-    };
-    set_tray_state(&app, tray_state);
+    set_tray_state(&app, engine_tray_state(handle.is_running(), enabled));
 
     Ok(())
-}
-
-#[tauri::command]
-pub fn get_processing_enabled(handle: State<'_, EngineHandle>) -> bool {
-    handle.state.processing_enabled.load(Ordering::Relaxed)
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -337,6 +311,17 @@ pub(crate) enum StartGate<'a> {
     NoInput,
     /// Go ahead with this input.
     Proceed(&'a str),
+}
+
+/// Tray base state for the engine: Red when it isn't running (it was
+/// expected to be), otherwise Green when processing and Yellow in
+/// passthrough.
+fn engine_tray_state(running: bool, processing: bool) -> TrayState {
+    match (running, processing) {
+        (false, _) => TrayState::Red,
+        (true, true) => TrayState::Green,
+        (true, false) => TrayState::Yellow,
+    }
 }
 
 /// Pure pre-start decision. Emits the canonical `engine_start_blocked` INFO
@@ -429,14 +414,7 @@ pub(crate) async fn try_start_engine<R: Runtime>(
     }
 
     let processing = handle.state.processing_enabled.load(Ordering::Relaxed);
-    set_tray_state(
-        app,
-        if processing {
-            TrayState::Green
-        } else {
-            TrayState::Yellow
-        },
-    );
+    set_tray_state(app, engine_tray_state(true, processing));
 
     Ok(true)
 }
@@ -502,6 +480,14 @@ mod tests {
     fn start_gate_blocks_on_reboot_pending_before_anything_else() {
         assert_eq!(start_gate(true, Some("mic")), StartGate::BlockedForReboot);
         assert_eq!(start_gate(true, None), StartGate::BlockedForReboot);
+    }
+
+    #[test]
+    fn engine_tray_state_is_red_when_stopped_and_follows_processing_when_running() {
+        assert_eq!(engine_tray_state(false, true), TrayState::Red);
+        assert_eq!(engine_tray_state(false, false), TrayState::Red);
+        assert_eq!(engine_tray_state(true, true), TrayState::Green);
+        assert_eq!(engine_tray_state(true, false), TrayState::Yellow);
     }
 
     #[test]
@@ -879,23 +865,6 @@ pub fn set_auto_launch<R: Runtime>(
     })
 }
 
-/// IPC notification fired by the frontend after the React `Root` component
-/// mounts AND on every window-focus event. Acks the current readiness
-/// generation so a stale ack from a previous show cycle (one whose
-/// generation was bumped without a remount) is replaced by a fresh ack
-/// for the live generation.
-///
-/// No payload, no return — idempotent within a generation. A second call
-/// in the same generation is a no-op.
-#[tauri::command]
-pub fn frontend_ready<R: Runtime>(
-    _app: AppHandle<R>,
-    readiness: State<'_, WindowReadiness>,
-) {
-    let live = readiness.generation();
-    readiness.mark_ready_for(live);
-}
-
 // ────────────────────────────────────────────────────────────────────────────
 // Session restore
 // ────────────────────────────────────────────────────────────────────────────
@@ -983,13 +952,7 @@ pub async fn restore_session<R: Runtime>(
         device_manager::validate_device_uid(uid, true).is_ok()
     });
 
-    // 2. Output device is hard-routed to the Klaar virtual driver —
-    // the persisted `output_device_id` from previous builds is ignored.
-    if settings.output_device_id.is_some() {
-        settings_mgr.update(|s| s.output_device_id = None).ok();
-    }
-
-    // 3. Load active profile (if set)
+    // 2. Load active profile (if set)
     let mut loaded_profile_params = None;
     if let Some(ref profile_id) = settings.active_profile_id {
         match profile_mgr.lock().map_err(|e| format!("Lock poisoned: {e}"))?.load(profile_id) {
@@ -1003,10 +966,10 @@ pub async fn restore_session<R: Runtime>(
         }
     }
 
-    // 4. Restore processing state
+    // 3. Restore processing state
     handle.state.processing_enabled.store(settings.processing_enabled, Ordering::Relaxed);
 
-    // 5. Start the engine when the saved input is there. A persistent
+    // 4. Start the engine when the saved input is there. A persistent
     //    mic-permission denial surfaces as a structured warning so the
     //    frontend can recognise it and show the Privacy Settings banner.
     let start = match &saved_input {

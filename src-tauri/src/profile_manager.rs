@@ -116,12 +116,11 @@ pub struct DeEsserParams {
     pub attack_ms: f32,
     pub release_ms: f32,
     pub bypassed: bool,
-    // NOTE: `reduction` was removed in profile schema v2. Old v1 profiles may
-    // still contain a `"reduction": <f32>` field — serde silently drops it
-    // (no `deny_unknown_fields`), and `migrate_v1_to_v2` resets ratio/attack/
-    // release to their defaults when version < 2. The `listen` flag is never
-    // serialised — it is a transient runtime aid (see change
-    // `improve-deesser-tweaking`).
+    // v1 profiles may contain a `"reduction": <f32>` field that v2 doesn't
+    // have — serde silently drops it (no `deny_unknown_fields`), and
+    // `migrate_v1_to_v2` resets ratio/attack/release to their defaults when
+    // version < 2. The `listen` flag is never serialised — it is a transient
+    // runtime aid.
 }
 
 impl Default for DeEsserParams {
@@ -734,7 +733,7 @@ mod tests {
         assert_eq!(band.filter_type, FilterTypeSerde::Unknown);
     }
 
-    /// Task 6.5 — a v1 profile JSON containing the obsolete `reduction` field
+    /// A v1 profile JSON containing the obsolete `reduction` field
     /// must load without error, the `reduction` value must be discarded, and
     /// the de-esser ratio/attack/release must take their v2 defaults when
     /// applied to a `DspParams`.
@@ -782,7 +781,7 @@ mod tests {
         assert_eq!(dsp.deesser_threshold(), -18.0);
     }
 
-    /// Task 6.6 — a v2 profile saved and loaded back must produce identical
+    /// A v2 profile saved and loaded back must produce identical
     /// engine state. Round-trips through DspParams → AllDspParams → save →
     /// load → set_all_params and asserts the second snapshot matches the first.
     #[test]

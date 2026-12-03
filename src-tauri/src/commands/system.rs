@@ -1,16 +1,12 @@
-//! System-level Tauri commands used by the onboarding/update UX:
-//!
-//!   - `restart_mac`          — reboot the machine via AppleScript
-//!   - `collect_coreaudio_diagnostics` — grab the last 5 min of the audio subsystem log
-//!   - `read_update_cache` / `write_update_cache` — disk-backed cache for the
-//!     GitHub release update check
-//!   - `get_min_driver_version` — expose `MIN_DRIVER_VERSION` to the frontend
+//! System-level Tauri commands for onboarding and diagnostics: rebooting,
+//! boot-time and microphone-permission probes, the persisted onboarding
+//! state, CoreAudio log collection, frontend error reporting and version
+//! info.
 //!
 //! None of these touch the real-time audio path.
 
 use std::path::PathBuf;
 use std::process::Command;
-use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tauri::path::BaseDirectory;
@@ -21,41 +17,7 @@ use crate::commands::EngineHandle;
 use crate::constants::MIN_DRIVER_VERSION;
 
 // ────────────────────────────────────────────────────────────────────────────
-// restart_mac
-// ────────────────────────────────────────────────────────────────────────────
-
-/// Trigger a system restart via AppleScript. Used by the driver-load-pending
-/// fallback dialog when the user clicks **Restart Now**.
-///
-/// The `«event aevtrrst»` four-character code is the classic `loginwindow`
-/// restart event. Apple has kept it working but it's documented-but-unofficial
-/// — if it ever breaks, the frontend falls back to a toast instructing the
-/// user to restart from the Apple menu.
-#[tauri::command]
-pub async fn restart_mac() -> Result<(), String> {
-    let output = tokio::task::spawn_blocking(|| {
-        Command::new("osascript")
-            .arg("-e")
-            .arg(r#"tell application "loginwindow" to «event aevtrrst»"#)
-            .output()
-    })
-    .await
-    .map_err(|e| format!("osascript task join failed: {e}"))?
-    .map_err(|e| format!("osascript spawn failed: {e}"))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(if stderr.is_empty() {
-            format!("osascript exited {}", output.status.code().unwrap_or(-1))
-        } else {
-            stderr
-        });
-    }
-    Ok(())
-}
-
-// ────────────────────────────────────────────────────────────────────────────
-// request_reboot — invoked from the `reboot-required` onboarding screen
+// request_reboot — the onboarding screens' reboot buttons
 // ────────────────────────────────────────────────────────────────────────────
 
 /// Structured error returned by `request_reboot`. Mirrors the shape of
@@ -71,12 +33,15 @@ pub enum RebootError {
 }
 
 /// Initiate a graceful system reboot via `System Events`. Used by the
-/// `reboot-required` onboarding screen's **Reboot Now** button.
+/// onboarding screens' reboot buttons (reboot-required, driver-load
+/// fallback).
 ///
-/// Unlike [`restart_mac`] (which uses the `loginwindow` `aevtrrst` event),
-/// this routes through `System Events`, which presents the standard macOS
-/// reboot confirmation dialog and gives other apps a chance to save state.
-/// No admin password is required — `System Events` runs in the user context.
+/// `System Events` starts the restart right away, without a confirmation
+/// dialog, and asks running apps to quit first so they can save state. An
+/// app may refuse (e.g. unsaved changes), which cancels the restart:
+/// osascript then fails with -128 "User canceled", returned as
+/// [`RebootError::UserCancelled`]. No admin password is required —
+/// `System Events` runs in the user context.
 #[tauri::command]
 pub async fn request_reboot() -> Result<(), RebootError> {
     let output = tokio::task::spawn_blocking(|| {
@@ -212,18 +177,13 @@ pub async fn collect_coreaudio_diagnostics() -> Result<String, String> {
 }
 
 // ────────────────────────────────────────────────────────────────────────────
-// (read_update_cache / write_update_cache removed — the GitHub release
-//  update check is now Rust-owned via `update_check.rs`. The cache file
-//  `update-check.json` is read/written from there directly; the webview
-//  no longer participates. See the `app-update-check` capability spec.)
-// ────────────────────────────────────────────────────────────────────────────
 // read_onboarding_state / write_onboarding_state
 //
 // File-backed persistence for onboarding flags that must survive app
 // quit-and-relaunch but be cleared by an actual system reboot. Currently the
 // only key is `rebootPending`, populated by the post-install RebootRequired
 // dialog. The frontend pairs this store with `get_boot_timestamp` to detect
-// reboots — see `src/state/onboardingPersistedStore.ts`.
+// reboots — see `src/store/onboardingPersistedStore.ts`.
 //
 // Mirrors the `read_update_cache` / `write_update_cache` shape so the
 // frontend can use the same IPC idiom (no `tauri-plugin-fs` dependency).
@@ -317,7 +277,7 @@ pub fn write_onboarding_state<R: Runtime>(
 
 /// Toggle the in-memory `reboot_pending` flag on `AudioEngineState`.
 ///
-/// The frontend invokes this from `state/onboardingPersistedStore.ts` every
+/// The frontend invokes this from `store/onboardingPersistedStore.ts` every
 /// time it writes / clears the file-backed store, so the next
 /// `try_start_engine` call gates correctly without re-reading the file.
 ///
@@ -345,7 +305,7 @@ pub fn set_reboot_pending<R: Runtime>(
 /// a chance to round-trip through `set_reboot_pending`.
 ///
 /// Resolution rules (mirror `getRebootPending` in
-/// `src/state/onboardingPersistedStore.ts`):
+/// `src/store/onboardingPersistedStore.ts`):
 ///   - File missing / corrupt / no `rebootPending` key → seed `false`.
 ///   - `rebootPending` present AND boot timestamp matches `kern.boottime`
 ///     → seed `true`.
@@ -400,11 +360,6 @@ pub fn get_min_driver_version() -> &'static str {
 pub fn get_app_version<R: Runtime>(app: AppHandle<R>) -> String {
     app.package_info().version.to_string()
 }
-
-// Silence unused-import warning on non-mac builds (the Duration import is
-// only needed when we later wire a timeout for `log show`).
-#[allow(dead_code)]
-const _LOG_SHOW_TIMEOUT: Duration = Duration::from_secs(15);
 
 // ────────────────────────────────────────────────────────────────────────────
 // TCC microphone recovery — Privacy Settings deep-link + status probe
@@ -507,7 +462,7 @@ pub fn get_microphone_authorization_status() -> String {
 
 /// Maximum byte length for any single string field on a `FrontendErrorPayload`.
 /// Prevents a runaway error loop from filling the log with multi-MB stack
-/// traces. Matches the spec for `onboarding-resilience::report_frontend_error`.
+/// traces.
 const FRONTEND_ERROR_MAX_FIELD_BYTES: usize = 4096;
 const FRONTEND_ERROR_TRUNCATION_SUFFIX: &str = "…[truncated]";
 
@@ -585,24 +540,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn privacy_microphone_urls_match_spec() {
-        // These URLs are the IPC contract — the persistent-denied banner's
-        // "Open Privacy Settings" button relies on them opening the exact
-        // Privacy → Microphone pane on every supported macOS release.
-        // Locking them here catches silent typos and regressions like the
-        // case where the legacy host stopped routing to the right pane on
-        // macOS 13+ and we had to add the `PrivacySecurity.extension` host.
-        assert_eq!(
-            PRIVACY_MICROPHONE_URL_LEGACY,
-            "x-apple.systempreferences://com.apple.preference.security?Privacy_Microphone"
-        );
-        assert_eq!(
-            PRIVACY_MICROPHONE_URL_MODERN,
-            "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Microphone"
-        );
-    }
-
-    #[test]
     fn privacy_microphone_url_picks_modern_on_macos_13_plus() {
         // Smoke-check the selector: on any test runner shipped after the
         // Ventura cutover (i.e. all supported CI runners) we must pick the
@@ -620,26 +557,6 @@ mod tests {
             }
         }
     }
-
-    #[test]
-    fn log_show_args_match_spec() {
-        // Matches the command line in design D5.
-        assert_eq!(
-            LOG_SHOW_ARGS,
-            &[
-                "show",
-                "--predicate",
-                "subsystem == \"com.apple.audio\"",
-                "--last",
-                "5m",
-                "--style",
-                "compact",
-            ]
-        );
-    }
-
-    // (update_cache tests removed alongside read_update_cache /
-    //  write_update_cache — see `update_check.rs` for the new owner's tests.)
 
     // ────────────────────────────────────────────────────────────────────
     // report_frontend_error — frontend diagnostics

@@ -10,7 +10,6 @@
 use std::sync::Arc;
 use crate::dsp::params::DspParams;
 use crate::dsp::biquad::{BiquadFilter, BUTTERWORTH_8TH_ORDER_QS, BUTTERWORTH_REF_Q};
-use crate::dsp::AudioProcessor;
 
 pub struct ParametricEq {
     params: Arc<DspParams>,
@@ -19,7 +18,7 @@ pub struct ParametricEq {
 }
 
 impl ParametricEq {
-    pub fn new(params: Arc<DspParams>, _sample_rate: f32) -> Self {
+    pub fn new(params: Arc<DspParams>) -> Self {
         Self {
             params,
             bands: std::array::from_fn(|_| std::array::from_fn(|_| BiquadFilter::new())),
@@ -48,8 +47,10 @@ impl ParametricEq {
     }
 }
 
-impl AudioProcessor for ParametricEq {
-    fn process(&mut self, buffer: &mut [f32], sample_rate: f32) {
+impl ParametricEq {
+    /// Process `buffer` in place at `sample_rate`. Real-time safe: no
+    /// allocation, no locks, bounded time.
+    pub fn process(&mut self, buffer: &mut [f32], sample_rate: f32) {
         for (i, band_stages) in self.bands.iter_mut().enumerate() {
             let band = &self.params.eq_bands[i];
 
@@ -79,13 +80,6 @@ impl AudioProcessor for ParametricEq {
         }
     }
 
-    fn reset(&mut self) {
-        for band_stages in self.bands.iter_mut() {
-            for stage in band_stages.iter_mut() {
-                stage.reset();
-            }
-        }
-    }
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -120,7 +114,7 @@ mod tests {
     fn all_bands_flat_is_passthrough() {
         // Default params: all bands at 0 dB gain → passthrough
         let params = Arc::new(DspParams::new());
-        let mut eq = ParametricEq::new(params, SR);
+        let mut eq = ParametricEq::new(params);
 
         let sig = sine_wave(1000.0, 4096);
         let mut buf = sig.clone();
@@ -145,7 +139,7 @@ mod tests {
         params.eq_bands[0].gain.store(12.0f32.to_bits(), Ordering::Relaxed);
         params.eq_bands[0].q.store(4.0f32.to_bits(), Ordering::Relaxed);
 
-        let mut eq = ParametricEq::new(params, SR);
+        let mut eq = ParametricEq::new(params);
         let sig = sine_wave(1000.0, 4096);
         let mut buf = sig.clone();
         eq.process(&mut buf, SR);
@@ -172,7 +166,7 @@ mod tests {
         params.eq_bands[3].gain.store(6.0f32.to_bits(), Ordering::Relaxed);
         params.eq_bands[3].q.store(4.0f32.to_bits(), Ordering::Relaxed);
 
-        let mut eq = ParametricEq::new(params, SR);
+        let mut eq = ParametricEq::new(params);
         let sig = sine_wave(1000.0, 8192);
         let mut buf = sig.clone();
         eq.process(&mut buf, SR);
@@ -199,7 +193,7 @@ mod tests {
             band.q.store(4.0f32.to_bits(), Ordering::Relaxed);
         }
 
-        let mut eq = ParametricEq::new(params, SR);
+        let mut eq = ParametricEq::new(params);
         let sig = sine_wave(1000.0, 8192);
         let mut buf = sig.clone();
         eq.process(&mut buf, SR);
@@ -215,7 +209,7 @@ mod tests {
     #[test]
     fn silence_in_silence_out() {
         let params = Arc::new(DspParams::new());
-        let mut eq = ParametricEq::new(params, SR);
+        let mut eq = ParametricEq::new(params);
         let mut buf = vec![0.0f32; 512];
         eq.process(&mut buf, SR);
         for s in &buf {
@@ -248,11 +242,11 @@ mod tests {
 
         let sig = sine_wave(100.0, 16384);
 
-        let mut eq12 = ParametricEq::new(params_12, SR);
+        let mut eq12 = ParametricEq::new(params_12);
         let mut buf12 = sig.clone();
         eq12.process(&mut buf12, SR);
 
-        let mut eq48 = ParametricEq::new(params_48, SR);
+        let mut eq48 = ParametricEq::new(params_48);
         let mut buf48 = sig.clone();
         eq48.process(&mut buf48, SR);
 
@@ -286,11 +280,11 @@ mod tests {
 
         let sig = sine_wave(10000.0, 16384);
 
-        let mut eq12 = ParametricEq::new(params_12, SR);
+        let mut eq12 = ParametricEq::new(params_12);
         let mut buf12 = sig.clone();
         eq12.process(&mut buf12, SR);
 
-        let mut eq48 = ParametricEq::new(params_48, SR);
+        let mut eq48 = ParametricEq::new(params_48);
         let mut buf48 = sig.clone();
         eq48.process(&mut buf48, SR);
 
@@ -314,7 +308,7 @@ mod tests {
         params.eq_bands[0].frequency.store(200.0f32.to_bits(), Ordering::Relaxed);
         params.eq_bands[0].q.store(0.707f32.to_bits(), Ordering::Relaxed);
 
-        let mut eq = ParametricEq::new(params, SR);
+        let mut eq = ParametricEq::new(params);
         let sig = sine_wave(8000.0, 8192);
         let mut buf = sig.clone();
         eq.process(&mut buf, SR);
@@ -334,7 +328,7 @@ mod tests {
         params.eq_bands[0].frequency.store(8000.0f32.to_bits(), Ordering::Relaxed);
         params.eq_bands[0].q.store(0.707f32.to_bits(), Ordering::Relaxed);
 
-        let mut eq = ParametricEq::new(params, SR);
+        let mut eq = ParametricEq::new(params);
         let sig = sine_wave(100.0, 8192);
         let mut buf = sig.clone();
         eq.process(&mut buf, SR);
@@ -446,7 +440,7 @@ mod tests {
         b.gain.store(r.gain.to_bits(), Ordering::Relaxed);
         b.q.store(r.q.to_bits(), Ordering::Relaxed);
 
-        let mut eq = ParametricEq::new(params, r.sr);
+        let mut eq = ParametricEq::new(params);
         let mut ir = vec![0.0f32; 1 << 17];
         ir[0] = 1.0;
         eq.process(&mut ir, r.sr);

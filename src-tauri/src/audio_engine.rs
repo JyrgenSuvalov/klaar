@@ -151,7 +151,7 @@ impl AudioEngine {
         // Build the DSP chain — owned exclusively by the output render callback.
         // The chain reads parameters from Arc<DspParams> (bypass + effect params).
         // No mutex needed: all communication is via atomics.
-        let mut chain = ProcessorChain::new(self.dsp_params.clone(), sample_rate as f32);
+        let mut chain = ProcessorChain::new(self.dsp_params.clone());
 
         // Create spectrum analyzer pair — writer goes into ProcessorChain (post-gate, pre-EQ),
         // reader is returned to the caller for IPC access.
@@ -500,7 +500,7 @@ mod tests {
             let params = Arc::new(DspParams::new());
             let renderer = OutputRenderer::new(
                 state.clone(),
-                ProcessorChain::new(params.clone(), SR),
+                ProcessorChain::new(params.clone()),
                 MuteStage::new(params.clone(), SR),
                 SR,
             );
@@ -759,7 +759,7 @@ mod tests {
 
         // The same clip through one fresh chain, block by block, after the
         // same run of mic silence the renderer's chain saw during the fade.
-        let mut reference = ProcessorChain::new(rig.params.clone(), SR);
+        let mut reference = ProcessorChain::new(rig.params.clone());
         for _ in 0..fade_blocks {
             reference.process(&mut [0.0; BLOCK], SR);
         }

@@ -1,15 +1,15 @@
 /// Property tests and full-chain integration tests for the DSP processing chain.
 ///
-/// Task 8.1: Property tests — no NaN/Inf output for any f32 input across all processors;
-///           limiter never exceeds ceiling.
-/// Task 8.2: Full-chain integration test with known signals.
+/// - Property tests: no NaN/Inf output for any f32 input across all
+///   processors; the limiter never exceeds its ceiling.
+/// - Full-chain integration tests with known signals.
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
     use proptest::prelude::*;
 
     use crate::dsp::params::DspParams;
-    use crate::dsp::{AudioProcessor, ProcessorChain};
+    use crate::dsp::ProcessorChain;
     use crate::dsp::noise_gate::NoiseGate;
     use crate::dsp::parametric_eq::ParametricEq;
     use crate::dsp::deesser::DeEsser;
@@ -75,7 +75,7 @@ mod tests {
         fn noise_gate_no_nan_inf_output(samples in prop::collection::vec(any_f32_strategy(), 1..512)) {
             let params = Arc::new(DspParams::new());
             DspParams::set_f32(&params.gate_threshold, -40.0);
-            let mut gate = NoiseGate::new(params, SR);
+            let mut gate = NoiseGate::new(params);
             let mut buf = samples;
             gate.process(&mut buf, SR);
             for s in &buf {
@@ -90,7 +90,7 @@ mod tests {
             use std::sync::atomic::Ordering;
             params.eq_bands[0].gain.store(12.0f32.to_bits(), Ordering::Relaxed);
             params.eq_bands[0].q.store(4.0f32.to_bits(), Ordering::Relaxed);
-            let mut eq = ParametricEq::new(params, SR);
+            let mut eq = ParametricEq::new(params);
             let mut buf = samples;
             eq.process(&mut buf, SR);
             for s in &buf {
@@ -103,7 +103,7 @@ mod tests {
             let params = Arc::new(DspParams::new());
             DspParams::set_f32(&params.comp_threshold, -20.0);
             DspParams::set_f32(&params.comp_ratio, 4.0);
-            let mut comp = Compressor::new(params, SR);
+            let mut comp = Compressor::new(params);
             let mut buf = samples;
             comp.process(&mut buf, SR);
             for s in &buf {
@@ -115,7 +115,7 @@ mod tests {
         fn deesser_no_nan_inf_output(samples in prop::collection::vec(any_f32_strategy(), 1..512)) {
             let params = Arc::new(DspParams::new());
             DspParams::set_f32(&params.deesser_threshold, -20.0);
-            let mut de = DeEsser::new(params, SR);
+            let mut de = DeEsser::new(params);
             let mut buf = samples;
             de.process(&mut buf, SR);
             for s in &buf {
@@ -127,7 +127,7 @@ mod tests {
         fn limiter_no_nan_inf_output(samples in prop::collection::vec(any_f32_strategy(), 1..512)) {
             let params = Arc::new(DspParams::new());
             DspParams::set_f32(&params.limiter_ceiling, -3.0);
-            let mut lim = Limiter::new(params, SR);
+            let mut lim = Limiter::new(params);
             let mut buf = samples;
             lim.process(&mut buf, SR);
             for s in &buf {
@@ -141,7 +141,7 @@ mod tests {
             let ceiling_linear = db_to_linear(ceiling_db);
             let params = Arc::new(DspParams::new());
             DspParams::set_f32(&params.limiter_ceiling, ceiling_db);
-            let mut lim = Limiter::new(params, SR);
+            let mut lim = Limiter::new(params);
             let mut buf = samples;
             lim.process(&mut buf, SR);
             for (i, s) in buf.iter().enumerate() {
@@ -156,7 +156,7 @@ mod tests {
         fn full_chain_no_nan_inf_output(samples in prop::collection::vec(any_f32_strategy(), 1..512)) {
             let params = Arc::new(DspParams::new());
             DspParams::set_f32(&params.limiter_ceiling, -3.0);
-            let mut chain = ProcessorChain::new(params, SR);
+            let mut chain = ProcessorChain::new(params);
             let mut buf = samples;
             chain.process(&mut buf, SR);
             for s in &buf {
@@ -175,7 +175,7 @@ mod tests {
             params.bypass_eq.store(true, std::sync::atomic::Ordering::Relaxed);
             params.bypass_deesser.store(true, std::sync::atomic::Ordering::Relaxed);
             params.bypass_compressor.store(true, std::sync::atomic::Ordering::Relaxed);
-            let mut chain = ProcessorChain::new(params, SR);
+            let mut chain = ProcessorChain::new(params);
             let mut buf = samples;
             chain.process(&mut buf, SR);
             for (i, s) in buf.iter().enumerate() {
@@ -238,7 +238,7 @@ mod tests {
         DspParams::set_f32(&params.limiter_ceiling, -3.0);
         DspParams::set_f32(&params.limiter_release, 50.0);
 
-        let mut chain = ProcessorChain::new(params, SR);
+        let mut chain = ProcessorChain::new(params);
 
         // Warmup: 200 ms of signal to reach steady state
         let warmup = sine_wave(1000.0, db_to_linear(-6.0), 9600);
@@ -299,7 +299,7 @@ mod tests {
         params.bypass_compressor.store(true, Ordering::Relaxed);
         params.bypass_limiter.store(true, Ordering::Relaxed);
 
-        let mut chain = ProcessorChain::new(params, SR);
+        let mut chain = ProcessorChain::new(params);
 
         let input = sine_wave(1000.0, 0.5, 256);
         let mut buf = input.clone();
@@ -331,7 +331,7 @@ mod tests {
         params.bypass_compressor.store(true, std::sync::atomic::Ordering::Relaxed);
         params.bypass_limiter.store(true, std::sync::atomic::Ordering::Relaxed);
 
-        let mut chain = ProcessorChain::new(params, SR);
+        let mut chain = ProcessorChain::new(params);
 
         // Feed silence to close the gate
         let mut warmup = vec![0.0f32; 4800];

@@ -171,11 +171,21 @@ fn device_sample_rate_is_settable() {
 }
 
 #[test]
-fn device_buffer_size_is_settable() {
+fn device_buffer_size_is_not_settable() {
+    // The HAL owns the IO buffer size for plug-in devices.
     assert_eq!(
         device::is_property_settable(&addr(kAudioDevicePropertyBufferFrameSize)),
-        1
+        0
     );
+    unsafe {
+        let new_size: u32 = 256;
+        let status = device::set_property_data(
+            &addr(kAudioDevicePropertyBufferFrameSize),
+            mem::size_of::<u32>() as u32,
+            &new_size as *const _ as *const c_void,
+        );
+        assert_eq!(status, kAudioHardwareUnknownPropertyError as OSStatus);
+    }
 }
 
 #[test]
@@ -256,8 +266,8 @@ fn default_device_input_scope_returns_one() {
 
 #[test]
 fn default_device_output_scope_returns_zero() {
-    // Output scope: the virtual mic MUST NOT be eligible as default output.
-    // This is the core invariant of add-driver-scope-aware-default-capability.
+    // Output scope: the virtual mic MUST NOT be eligible as default output,
+    // or macOS may auto-promote it to the default output device.
     unsafe {
         let mut value: u32 = 0xDEAD_BEEF;
         let mut out_size: u32 = 0;
@@ -398,9 +408,8 @@ fn device_zero_timestamp_period() {
 
 #[test]
 fn device_zero_timestamp_period_is_16384() {
-    // Pinned literal — fix-driver-latency requires this exact value. If you
-    // change the constant, you must update the proposal/spec, not just this
-    // test.
+    // A longer period makes the host add guard buffering (hundreds of ms of
+    // latency); change it only with a latency measurement on a real call.
     unsafe {
         let mut value: u32 = 0;
         let mut out_size: u32 = 0;
@@ -511,6 +520,65 @@ fn device_streams_output_scope() {
         );
         assert_eq!(status, kAudioHardwareNoError as OSStatus);
         assert_eq!(value, constants::OUTPUT_STREAM_OBJECT_ID);
+    }
+}
+
+#[test]
+fn device_streams_global_scope_lists_both_streams() {
+    unsafe {
+        let address = addr_scoped(kAudioDevicePropertyStreams, kAudioObjectPropertyScopeGlobal);
+        let mut size: u32 = 0;
+        let status = device::get_property_data_size(&address, &mut size);
+        assert_eq!(status, kAudioHardwareNoError as OSStatus);
+        assert_eq!(size, 8);
+
+        let mut values: [AudioObjectID; 2] = [0, 0];
+        let mut out_size: u32 = 0;
+        let status = device::get_property_data(
+            &address,
+            size,
+            &mut out_size,
+            values.as_mut_ptr() as *mut c_void,
+        );
+        assert_eq!(status, kAudioHardwareNoError as OSStatus);
+        assert_eq!(out_size, 8);
+        assert_eq!(
+            values,
+            [constants::INPUT_STREAM_OBJECT_ID, constants::OUTPUT_STREAM_OBJECT_ID]
+        );
+    }
+}
+
+#[test]
+fn device_streams_size_matches_scope() {
+    for (scope, expected) in [
+        (kAudioObjectPropertyScopeInput, 4),
+        (kAudioObjectPropertyScopeOutput, 4),
+        (kAudioObjectPropertyScopeGlobal, 8),
+    ] {
+        let mut size: u32 = 0;
+        unsafe {
+            device::get_property_data_size(
+                &addr_scoped(kAudioDevicePropertyStreams, scope),
+                &mut size,
+            );
+        }
+        assert_eq!(size, expected, "scope {scope:#x}");
+    }
+}
+
+#[test]
+fn device_streams_global_scope_rejects_room_for_one() {
+    unsafe {
+        let mut values: [AudioObjectID; 2] = [0, 0];
+        let mut out_size: u32 = 0;
+        let status = device::get_property_data(
+            &addr_scoped(kAudioDevicePropertyStreams, kAudioObjectPropertyScopeGlobal),
+            4,
+            &mut out_size,
+            values.as_mut_ptr() as *mut c_void,
+        );
+        assert_eq!(status, kAudioHardwareBadPropertySizeError as OSStatus);
     }
 }
 
@@ -824,73 +892,8 @@ fn stream_available_formats() {
 }
 
 // ===========================================================================
-// SetPropertyData tests (B2 fix)
+// SetPropertyData tests
 // ===========================================================================
-
-#[test]
-fn device_set_buffer_frame_size() {
-    unsafe {
-        let new_size: u32 = 256;
-        let status = device::set_property_data(
-            &addr(kAudioDevicePropertyBufferFrameSize),
-            mem::size_of::<u32>() as u32,
-            &new_size as *const _ as *const c_void,
-        );
-        assert_eq!(status, kAudioHardwareNoError as OSStatus);
-
-        // Read back the value
-        let mut value: u32 = 0;
-        let mut out_size: u32 = 0;
-        let status = device::get_property_data(
-            &addr(kAudioDevicePropertyBufferFrameSize),
-            4,
-            &mut out_size,
-            &mut value as *mut _ as *mut c_void,
-        );
-        assert_eq!(status, kAudioHardwareNoError as OSStatus);
-        assert_eq!(value, 256);
-
-        // Restore default
-        let default: u32 = constants::DEFAULT_BUFFER_FRAME_SIZE;
-        device::set_property_data(
-            &addr(kAudioDevicePropertyBufferFrameSize),
-            4,
-            &default as *const _ as *const c_void,
-        );
-    }
-}
-
-#[test]
-fn device_set_buffer_frame_size_clamps_to_range() {
-    unsafe {
-        // Try setting above max
-        let huge: u32 = 999_999;
-        let status = device::set_property_data(
-            &addr(kAudioDevicePropertyBufferFrameSize),
-            4,
-            &huge as *const _ as *const c_void,
-        );
-        assert_eq!(status, kAudioHardwareNoError as OSStatus);
-
-        let mut value: u32 = 0;
-        let mut out_size: u32 = 0;
-        device::get_property_data(
-            &addr(kAudioDevicePropertyBufferFrameSize),
-            4,
-            &mut out_size,
-            &mut value as *mut _ as *mut c_void,
-        );
-        assert_eq!(value, constants::MAX_BUFFER_FRAME_SIZE);
-
-        // Restore default
-        let default: u32 = constants::DEFAULT_BUFFER_FRAME_SIZE;
-        device::set_property_data(
-            &addr(kAudioDevicePropertyBufferFrameSize),
-            4,
-            &default as *const _ as *const c_void,
-        );
-    }
-}
 
 #[test]
 fn device_set_sample_rate() {
@@ -947,19 +950,6 @@ fn device_set_unknown_property_returns_error() {
             &value as *const _ as *const c_void,
         );
         assert_eq!(status, kAudioHardwareUnknownPropertyError as OSStatus);
-    }
-}
-
-#[test]
-fn device_set_buffer_size_rejects_too_small_data() {
-    unsafe {
-        let value: u8 = 0;
-        let status = device::set_property_data(
-            &addr(kAudioDevicePropertyBufferFrameSize),
-            1, // Too small — needs 4 bytes
-            &value as *const _ as *const c_void,
-        );
-        assert_eq!(status, kAudioHardwareBadPropertySizeError as OSStatus);
     }
 }
 

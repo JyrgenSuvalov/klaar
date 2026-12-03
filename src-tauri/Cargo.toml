@@ -7,11 +7,12 @@ edition = "2021"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [lib]
-# The `_lib` suffix may seem redundant but it is necessary
-# to make the lib name unique and wouldn't conflict with the bin name.
-# This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
+# The `_lib` suffix keeps the lib name distinct from the `klaar` bin, see
+# https://github.com/rust-lang/cargo/issues/8519. Desktop only links the lib
+# into `main.rs`, so `rlib` is all that's needed (`staticlib`/`cdylib` are
+# for Tauri's mobile targets).
 name = "klaar_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -37,13 +38,11 @@ realfft = "3"
 plist = "1.6"
 thiserror = "2"
 tokio = { version = "1", features = ["time", "macros", "sync"] }
-# HTTP client for the GitHub release update check (Rust-owned per the
-# `app-update-check` capability). `rustls` keeps openssl off the
-# bundle; no `native-tls`. `json` enables `Response::json()`.
+# HTTP client for the GitHub release update check. `rustls` keeps openssl
+# off the bundle; no `native-tls`. `json` enables `Response::json()`.
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
-# Strict semver comparison for `<current_version> vs <release_tag>`. Mirrors
-# the Rust `util/semver.rs` shape but adds prerelease/build-metadata
-# handling we need for hand-typed tags.
+# Strict semver comparison for `<current_version> vs <release_tag>`,
+# including prerelease/build-metadata handling for hand-typed tags.
 semver = "1"
 
 # macOS-only: AVFoundation FFI for TCC microphone authorization.
@@ -64,8 +63,8 @@ block2 = "0.6"
 # `kern.boottime` via `sysctlbyname` for the reboot-detection guard
 # (IPC `get_boot_timestamp`).
 libc = "0.2"
-# `NSWorkspaceDidWakeNotification` observer for the app-update-check T3
-# trigger (system wake from sleep).
+# `NSWorkspaceDidWakeNotification` observer that re-runs the update check
+# after the system wakes from sleep.
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "std",
     "NSWorkspace",

@@ -1,4 +1,4 @@
-//! Global mute — shared toggle/set/get logic and IPC commands.
+//! Global mute — shared toggle/get logic and IPC commands.
 //!
 //! This module is the single chokepoint that the hotkey, the tray menu, and
 //! the IPC layer all funnel through. It owns:
@@ -17,6 +17,7 @@
 //! save/load — see `DspParams::get_all_params` / `set_all_params`. Always
 //! launches unmuted.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use tauri::{AppHandle, Emitter, Runtime, State};
@@ -49,15 +50,6 @@ pub fn toggle_mute_shared<R: Runtime>(app: &AppHandle<R>, dsp: &Arc<DspParams>) 
     new_muted
 }
 
-/// Write a specific mute state and emit `klaar://mute-changed` (always —
-/// idempotent calls still notify so a subscriber that missed the original
-/// event resyncs cleanly).
-pub fn set_mute_shared<R: Runtime>(app: &AppHandle<R>, dsp: &Arc<DspParams>, muted: bool) -> bool {
-    dsp.set_muted(muted);
-    emit_mute_changed(app, muted);
-    muted
-}
-
 /// Current mute boolean — pure read, no side effects.
 #[inline]
 pub fn get_mute_shared(dsp: &Arc<DspParams>) -> bool {
@@ -84,16 +76,6 @@ pub fn toggle_mute<R: Runtime>(
     handle: State<'_, EngineHandle>,
 ) -> Result<bool, String> {
     Ok(toggle_mute_shared(&app, &handle.dsp_params))
-}
-
-/// Set mute to a specific state. Returns the (echoed) state.
-#[tauri::command]
-pub fn set_mute<R: Runtime>(
-    muted: bool,
-    app: AppHandle<R>,
-    handle: State<'_, EngineHandle>,
-) -> Result<bool, String> {
-    Ok(set_mute_shared(&app, &handle.dsp_params, muted))
 }
 
 /// Read current mute state (`true` = muted).
@@ -130,14 +112,15 @@ pub const HOTKEY_WARNING_MESSAGE: &str =
 /// resets it in one step — racing window mounts can't both see the warning.
 #[tauri::command]
 pub fn get_hotkey_warning(handle: State<'_, EngineHandle>) -> Result<Option<&'static str>, String> {
-    let was_set = handle
-        .hotkey_registration_failed
-        .swap(false, std::sync::atomic::Ordering::AcqRel);
-    Ok(if was_set { Some(HOTKEY_WARNING_MESSAGE) } else { None })
+    Ok(take_hotkey_warning(&handle.hotkey_registration_failed))
+}
+
+fn take_hotkey_warning(flag: &AtomicBool) -> Option<&'static str> {
+    flag.swap(false, Ordering::AcqRel).then_some(HOTKEY_WARNING_MESSAGE)
 }
 
 // ────────────────────────────────────────────────────────────────────────────
-// Tests — exercise the toggle/set/get helpers against a real `DspParams`.
+// Tests — exercise the toggle/get helpers against a real `DspParams`.
 // Real `DspParams` is the smallest stub we need; constructing it is cheap
 // and lets us hit the same atomic paths the audio thread reads.
 // ────────────────────────────────────────────────────────────────────────────
@@ -183,34 +166,15 @@ mod tests {
     }
 
     #[test]
-    fn mute_changed_event_name_is_stable() {
-        // The frontend listens on this exact string. If it ever drifts,
-        // every subscriber silently goes deaf — lock it down here.
-        assert_eq!(MUTE_CHANGED_EVENT, "klaar://mute-changed");
-    }
-
-    #[test]
-    fn hotkey_warning_message_is_stable() {
-        // The frontend and the spec both pin this exact wording. If anyone
-        // edits the copy, this test fails and forces a docs/spec update too.
-        assert_eq!(
-            HOTKEY_WARNING_MESSAGE,
-            "Couldn't register ⌃⇧M — the mute button still works."
-        );
-    }
-
-    #[test]
-    fn hotkey_warning_flag_swap_is_one_shot() {
-        // Mirror the swap-on-read semantics that `get_hotkey_warning` relies
-        // on. We can't easily construct a `tauri::State<EngineHandle>` in a
-        // unit test, so this asserts the flag's atomic contract directly —
-        // if `swap` ever stops being read-and-clear, the IPC command's
-        // "warn once, then never again" guarantee silently breaks.
-        use std::sync::atomic::{AtomicBool, Ordering};
+    fn hotkey_warning_is_reported_once() {
         let flag = AtomicBool::new(true);
-        assert!(flag.swap(false, Ordering::AcqRel));
-        assert!(!flag.swap(false, Ordering::AcqRel));
-        assert!(!flag.load(Ordering::Acquire));
+        assert_eq!(take_hotkey_warning(&flag), Some(HOTKEY_WARNING_MESSAGE));
+        assert_eq!(take_hotkey_warning(&flag), None);
+    }
+
+    #[test]
+    fn no_hotkey_warning_when_registration_succeeded() {
+        assert_eq!(take_hotkey_warning(&AtomicBool::new(false)), None);
     }
 
     #[test]

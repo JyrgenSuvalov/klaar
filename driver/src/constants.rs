@@ -42,8 +42,8 @@ pub const RING_BUFFER_CAPACITY_MULTIPLIER: usize = 4;
 ///
 /// CoreAudio uses this period to schedule IO cycles and reason about clock
 /// drift; an over-long period causes the host to add conservative guard
-/// buffering, which manifested as several hundred ms of perceptible latency
-/// in Zoom prior to fix-driver-latency.
+/// buffering, which shows up as several hundred ms of perceptible latency
+/// in apps like Zoom.
 pub const ZERO_TIMESTAMP_PERIOD: u32 = 16_384;
 
 /// Plugin bundle identifier
@@ -80,9 +80,6 @@ pub const FACTORY_UUID: &str = "7B9CFF5D-6BD2-4CB1-B84F-DA58F4D92BCA";
 
 /// Action: pending sample rate change
 pub const ACTION_SET_SAMPLE_RATE: u64 = 1;
-
-/// Action: pending buffer frame size change
-pub const ACTION_SET_BUFFER_SIZE: u64 = 2;
 
 /// Input stream name
 pub const INPUT_STREAM_NAME: &str = "Klaar Input Stream";

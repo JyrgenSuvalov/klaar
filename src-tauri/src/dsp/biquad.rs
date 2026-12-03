@@ -2,12 +2,6 @@
 ///
 /// Coefficient formulas from Robert Bristow-Johnson's Audio EQ Cookbook.
 /// Supported types: Bell (peaking), HighPass, LowPass, HighShelf, LowShelf.
-///
-/// Double-buffered coefficient swap: two coefficient sets + AtomicBool index.
-/// When params change, new coefficients are computed into the inactive set,
-/// then the active flag is atomically swapped. The audio thread always sees a
-/// complete, consistent coefficient set.
-use std::sync::atomic::{AtomicBool, Ordering};
 use crate::dsp::params::FilterType;
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -154,18 +148,15 @@ impl Coeffs {
 // BiquadFilter
 // ────────────────────────────────────────────────────────────────────────────
 
-/// Single biquad filter with double-buffered coefficient swap.
+/// Single biquad filter.
 ///
-/// The filter maintains two coefficient sets. `update()` is called exclusively
-/// from the audio thread at the top of each `process()` call. When parameters
-/// change, new coefficients are computed into the inactive buffer and the active
-/// index is atomically swapped, ensuring `process_sample()` always sees a
-/// complete, consistent set — never a half-written one from a mid-buffer update.
+/// Owned by the processor that uses it, which the render callback owns, and
+/// every method takes `&mut self`: coefficients can't change while a sample
+/// is being processed, so no double buffering or atomics are needed.
+/// Parameter changes reach it through [`BiquadFilter::update`], called at
+/// the top of each block.
 pub struct BiquadFilter {
-    /// Double-buffered coefficients: [0] and [1]
-    coeffs: [Coeffs; 2],
-    /// Which buffer is currently active on the audio thread (0 or 1)
-    active_buf: AtomicBool, // false = 0, true = 1
+    coeffs: Coeffs,
 
     /// Direct Form II Transposed delay state
     z1: f32,
@@ -182,8 +173,7 @@ pub struct BiquadFilter {
 impl BiquadFilter {
     pub fn new() -> Self {
         Self {
-            coeffs: [Coeffs::IDENTITY; 2],
-            active_buf: AtomicBool::new(false),
+            coeffs: Coeffs::IDENTITY,
             z1: 0.0,
             z2: 0.0,
             cached_type: FilterType::Bell,
@@ -194,11 +184,8 @@ impl BiquadFilter {
         }
     }
 
-    /// Update filter parameters. If any parameter changed, recomputes
-    /// coefficients into the inactive buffer and swaps the active flag.
-    ///
-    /// Called from the audio thread at the top of each `process()` call.
-    /// The swap is a single atomic store — safe for the audio thread.
+    /// Update filter parameters, recomputing the coefficients only if one of
+    /// them changed. Called at the top of each block.
     pub fn update(&mut self, filter_type: FilterType, freq: f32, gain: f32, q: f32, sr: f32) {
         let changed = filter_type != self.cached_type
             || (freq - self.cached_freq).abs() > 0.01
@@ -210,14 +197,7 @@ impl BiquadFilter {
             return;
         }
 
-        // Write new coefficients into the inactive buffer
-        let current = self.active_buf.load(Ordering::Relaxed);
-        let inactive = !current;
-        let inactive_idx = inactive as usize;
-        self.coeffs[inactive_idx] = Coeffs::compute(filter_type, freq, gain, q, sr);
-
-        // Atomic swap — audio thread will see the new set on the next sample
-        self.active_buf.store(inactive, Ordering::Release);
+        self.coeffs = Coeffs::compute(filter_type, freq, gain, q, sr);
 
         self.cached_type = filter_type;
         self.cached_freq = freq;
@@ -229,17 +209,13 @@ impl BiquadFilter {
     /// Set coefficients directly (bypasses parameter caching).
     /// Used for sidechain filters in the de-esser.
     pub fn set_coeffs(&mut self, coeffs: Coeffs) {
-        let current = self.active_buf.load(Ordering::Relaxed);
-        let inactive_idx = (!current) as usize;
-        self.coeffs[inactive_idx] = coeffs;
-        self.active_buf.store(!current, Ordering::Release);
+        self.coeffs = coeffs;
     }
 
     /// Process a single sample (Direct Form II Transposed).
     #[inline(always)]
     pub fn process_sample(&mut self, x: f32) -> f32 {
-        let active = self.active_buf.load(Ordering::Acquire) as usize;
-        let c = &self.coeffs[active];
+        let c = &self.coeffs;
 
         let y = c.b0 * x + self.z1;
         self.z1 = c.b1 * x - c.a1 * y + self.z2;
@@ -259,13 +235,6 @@ impl BiquadFilter {
             let x = sanitise(*s);
             *s = self.process_sample(x);
         }
-    }
-
-    /// Reset delay state (called when the audio engine restarts).
-    #[allow(dead_code)]
-    pub fn reset(&mut self) {
-        self.z1 = 0.0;
-        self.z2 = 0.0;
     }
 }
 

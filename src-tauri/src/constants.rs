@@ -7,7 +7,7 @@
 /// Do **NOT** bump for cosmetic driver changes — every bump forces existing
 /// users through an admin-prompted reinstall.
 ///
-/// Compared against `get_installed_driver_version()` using `util::semver`.
+/// The frontend compares it with `get_installed_driver_version()`.
 /// Installed `<` MIN → the user must update before using the app.
 /// Installed `>=` MIN → accepted. If the driver shipped with the app
 /// (`get_bundled_driver_version()`) is newer still, the user is offered an
@@ -17,8 +17,7 @@ pub const MIN_DRIVER_VERSION: &str = "1.0.0";
 #[cfg(test)]
 mod tests {
     use super::MIN_DRIVER_VERSION;
-    use crate::util::semver;
-    use std::cmp::Ordering;
+    use semver::Version;
     use std::path::PathBuf;
 
     fn driver_dir() -> PathBuf {
@@ -58,7 +57,7 @@ mod tests {
     #[test]
     fn driver_version_sites_agree() {
         let crate_version = driver_crate_version();
-        assert!(semver::parse(&crate_version).is_some(), "unparseable {crate_version}");
+        assert!(Version::parse(&crate_version).is_ok(), "unparseable {crate_version}");
         assert_eq!(driver_plist_string("CFBundleVersion"), crate_version);
         assert_eq!(driver_plist_string("CFBundleShortVersionString"), crate_version);
     }
@@ -67,12 +66,8 @@ mod tests {
     fn min_driver_version_is_not_newer_than_shipped_driver() {
         // A MIN above the shipped driver would make the update-required screen
         // install a driver that still fails the check.
-        let shipped = driver_plist_string("CFBundleVersion");
-        assert_ne!(
-            semver::compare(MIN_DRIVER_VERSION, &shipped),
-            Some(Ordering::Greater),
-            "MIN_DRIVER_VERSION {MIN_DRIVER_VERSION} > shipped driver {shipped}"
-        );
-        assert!(semver::parse(MIN_DRIVER_VERSION).is_some());
+        let shipped = Version::parse(&driver_plist_string("CFBundleVersion")).unwrap();
+        let min = Version::parse(MIN_DRIVER_VERSION).unwrap();
+        assert!(min <= shipped, "MIN_DRIVER_VERSION {min} > shipped driver {shipped}");
     }
 }

@@ -16,12 +16,10 @@
 use std::sync::Arc;
 use crate::dsp::params::DspParams;
 use crate::dsp::biquad::{flush_denormal, sanitise};
-use crate::dsp::AudioProcessor;
 use crate::dsp::units::{db_to_linear, linear_to_db, time_coeff};
 
 pub struct Limiter {
     params: Arc<DspParams>,
-    sample_rate: f32,
 
     /// Peak envelope follower state (linear, ≥ 0)
     pub(crate) envelope: f32,
@@ -33,10 +31,9 @@ pub struct Limiter {
 }
 
 impl Limiter {
-    pub fn new(params: Arc<DspParams>, sample_rate: f32) -> Self {
+    pub fn new(params: Arc<DspParams>) -> Self {
         Self {
             params,
-            sample_rate,
             envelope: 0.0,
             gr_db: 0.0,
             last_gain_reduction_db: 0.0,
@@ -44,9 +41,10 @@ impl Limiter {
     }
 }
 
-impl AudioProcessor for Limiter {
-    fn process(&mut self, buffer: &mut [f32], sample_rate: f32) {
-        self.sample_rate = sample_rate;
+impl Limiter {
+    /// Process `buffer` in place at `sample_rate`. Real-time safe: no
+    /// allocation, no locks, bounded time.
+    pub fn process(&mut self, buffer: &mut [f32], sample_rate: f32) {
 
         // Read parameters once per buffer
         let ceiling_db = self.params.limiter_ceiling_db().min(0.0);
@@ -102,11 +100,6 @@ impl AudioProcessor for Limiter {
         self.last_gain_reduction_db = max_gr_db_this_buf;
     }
 
-    fn reset(&mut self) {
-        self.envelope = 0.0;
-        self.gr_db = 0.0;
-        self.last_gain_reduction_db = 0.0;
-    }
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -124,7 +117,7 @@ mod tests {
         let params = Arc::new(DspParams::new());
         DspParams::set_f32(&params.limiter_ceiling, ceiling_db);
         DspParams::set_f32(&params.limiter_release, release_ms);
-        Limiter::new(params, SR)
+        Limiter::new(params)
     }
 
     fn dc_signal(amp: f32, n: usize) -> Vec<f32> {

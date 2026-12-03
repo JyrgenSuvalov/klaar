@@ -63,15 +63,6 @@ impl FilterType {
             _ => self,
         }
     }
-
-    /// Returns true if this is a pass filter (HP, LP, HPx4, LPx4).
-    #[allow(dead_code)]
-    pub fn is_pass(self) -> bool {
-        matches!(
-            self,
-            FilterType::HighPass | FilterType::LowPass | FilterType::HighPass48 | FilterType::LowPass48
-        )
-    }
 }
 
 impl From<FilterType> for FilterTypeSerde {
@@ -213,8 +204,7 @@ pub struct DspParams {
     // ── Global mute (post-limiter, smoothed in audio thread) ────────────────
     /// Mute intent flag, exposed to the audio thread. `1.0` = unmuted (pass),
     /// `0.0` = muted (silence). The audio thread one-pole-smooths a private
-    /// gain toward this target with asymmetric τ; see `dsp::mute::MuteStage`
-    /// and the `mute-control` capability spec.
+    /// gain toward this target with asymmetric τ; see `dsp::mute::MuteStage`.
     ///
     /// NOT persisted in profiles — `get_all_params` / `set_all_params` ignore
     /// it. Always initialises to `1.0` (unmuted) at process start.
