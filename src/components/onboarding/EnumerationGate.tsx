@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { getVersion } from "@tauri-apps/api/app";
 import { OnboardingSurface } from "./OnboardingSurface";
 import { OnboardingErrorBoundary } from "./OnboardingErrorBoundary";
 import { UpdateAvailableBanner } from "@/components/updates/UpdateAvailableBanner";
@@ -30,7 +29,6 @@ interface GateState {
   installedVersion: string | null;
   minVersion: string;
   bundledVersion: string | null;
-  appVersion: string;
 }
 
 /**
@@ -65,7 +63,6 @@ export function EnumerationGate({ children }: Props) {
       installedVersion: null,
       minVersion: "1.0.0",
       bundledVersion: null,
-      appVersion: "0.0.0",
     };
   });
 
@@ -212,8 +209,6 @@ export function EnumerationGate({ children }: Props) {
   }, [reevaluate]);
 
   useEffect(() => {
-    void getVersion().then((v) => setState((s) => ({ ...s, appVersion: v })));
-
     // Mount-count heartbeat (diagnostics). If the gate is mounting
     // again in the same session AND we have a persisted onboarding screen,
     // report it as evidence of a webview reload mid-onboarding. Fire and
@@ -296,7 +291,7 @@ export function EnumerationGate({ children }: Props) {
   if (state.screen === "main") {
     return (
       <>
-        <UpdateAvailableBanner currentVersion={state.appVersion} />
+        <UpdateAvailableBanner />
         {children}
       </>
     );
