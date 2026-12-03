@@ -41,7 +41,7 @@ use commands::{
     load_profile, play_recording, poll_playback, restore_session, save_profile, set_auto_launch, set_bypass,
     set_eq_band, set_input_device, set_param,
     set_processing_enabled, start_recording, stop_playback,
-    stop_recording, update_profile, EngineHandle, StopReason,
+    stop_recording, update_profile, EngineHandle, RunSnapshot, StopReason,
 };
 use dsp::DspParams;
 use engine_state::AudioEngineState;
@@ -76,15 +76,24 @@ fn reconcile_selected_devices(app_handle: &tauri::AppHandle) {
         return;
     };
 
-    let input_missing = device_manager::validate_device_uid(&run.input_uid, true).is_err();
-    let output_missing = device_manager::validate_device_uid(&run.output_uid, false).is_err();
+    if run_lost_a_device(&run, |uid, is_input| {
+        device_manager::validate_device_uid(uid, is_input).is_ok()
+    }) {
+        engine_handle.stop(app_handle, Some(run.generation), StopReason::DeviceRemoved);
+    }
+}
 
+/// Whether the run's input or output device is no longer present, according
+/// to `present(uid, is_input)`.
+fn run_lost_a_device(run: &RunSnapshot, present: impl Fn(&str, bool) -> bool) -> bool {
+    let input_missing = !present(&run.input_uid, true);
+    let output_missing = !present(&run.output_uid, false);
     if input_missing || output_missing {
         log::warn!(
             "In-use device removed (input_missing={input_missing}, output_missing={output_missing})"
         );
-        engine_handle.stop(app_handle, Some(run.generation), StopReason::DeviceRemoved);
     }
+    input_missing || output_missing
 }
 
 /// Whether any freshly read device rate differs from the engine's rate.
@@ -571,7 +580,35 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::sample_rate_drifted;
+    use super::{run_lost_a_device, sample_rate_drifted, RunSnapshot};
+
+    fn run() -> RunSnapshot {
+        RunSnapshot {
+            generation: 7,
+            input_uid: "mic".into(),
+            output_uid: "klaar".into(),
+            sample_rate: 48_000,
+        }
+    }
+
+    #[test]
+    fn run_with_both_devices_present_is_kept() {
+        assert!(!run_lost_a_device(&run(), |_, _| true));
+    }
+
+    #[test]
+    fn missing_input_or_output_ends_the_run() {
+        assert!(run_lost_a_device(&run(), |uid, _| uid != "mic"));
+        assert!(run_lost_a_device(&run(), |uid, _| uid != "klaar"));
+    }
+
+    #[test]
+    fn devices_are_looked_up_in_their_own_direction() {
+        // The mic is only valid as an input and the driver only as an
+        // output; asking the other way round would wrongly report a loss.
+        let present = |uid: &str, is_input: bool| (uid == "mic") == is_input;
+        assert!(!run_lost_a_device(&run(), present));
+    }
 
     #[test]
     fn matching_rates_are_not_drift() {

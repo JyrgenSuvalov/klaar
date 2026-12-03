@@ -235,15 +235,7 @@ pub fn set_processing_enabled<R: Runtime>(
         log::warn!("Failed to persist processing state to settings: {e}");
     }
 
-    // Update tray icon based on processing + running state
-    let tray_state = if !handle.is_running() {
-        TrayState::Red
-    } else if enabled {
-        TrayState::Green
-    } else {
-        TrayState::Yellow
-    };
-    set_tray_state(&app, tray_state);
+    set_tray_state(&app, engine_tray_state(handle.is_running(), enabled));
 
     Ok(())
 }
@@ -319,6 +311,17 @@ pub(crate) enum StartGate<'a> {
     NoInput,
     /// Go ahead with this input.
     Proceed(&'a str),
+}
+
+/// Tray base state for the engine: Red when it isn't running (it was
+/// expected to be), otherwise Green when processing and Yellow in
+/// passthrough.
+fn engine_tray_state(running: bool, processing: bool) -> TrayState {
+    match (running, processing) {
+        (false, _) => TrayState::Red,
+        (true, true) => TrayState::Green,
+        (true, false) => TrayState::Yellow,
+    }
 }
 
 /// Pure pre-start decision. Emits the canonical `engine_start_blocked` INFO
@@ -411,14 +414,7 @@ pub(crate) async fn try_start_engine<R: Runtime>(
     }
 
     let processing = handle.state.processing_enabled.load(Ordering::Relaxed);
-    set_tray_state(
-        app,
-        if processing {
-            TrayState::Green
-        } else {
-            TrayState::Yellow
-        },
-    );
+    set_tray_state(app, engine_tray_state(true, processing));
 
     Ok(true)
 }
@@ -484,6 +480,14 @@ mod tests {
     fn start_gate_blocks_on_reboot_pending_before_anything_else() {
         assert_eq!(start_gate(true, Some("mic")), StartGate::BlockedForReboot);
         assert_eq!(start_gate(true, None), StartGate::BlockedForReboot);
+    }
+
+    #[test]
+    fn engine_tray_state_is_red_when_stopped_and_follows_processing_when_running() {
+        assert_eq!(engine_tray_state(false, true), TrayState::Red);
+        assert_eq!(engine_tray_state(false, false), TrayState::Red);
+        assert_eq!(engine_tray_state(true, true), TrayState::Green);
+        assert_eq!(engine_tray_state(true, false), TrayState::Yellow);
     }
 
     #[test]

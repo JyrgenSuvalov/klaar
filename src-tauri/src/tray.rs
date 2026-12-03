@@ -1135,6 +1135,39 @@ mod tests {
         assert!(combined.contains("Reboot"));
     }
 
+    #[test]
+    fn check_item_reflects_in_flight_and_manual_results() {
+        let up_to_date = UpdateStatus::UpToDate { checked_at: String::new() };
+        let error = UpdateStatus::Error {
+            error: update_check::ErrorKind::Network,
+            checked_at: String::new(),
+        };
+        let idle_item = ("Check for Updates…", true);
+
+        assert!(!check_item_for(&UpdateStatus::Checking { manual: false }, false).1);
+        // Manual results show transient, disabled feedback ...
+        assert_eq!(check_item_for(&up_to_date, true), ("Up to date", false));
+        assert_eq!(check_item_for(&error, true), ("Couldn't reach GitHub", false));
+        // ... background results leave the item clickable.
+        assert_eq!(check_item_for(&up_to_date, false), idle_item);
+        assert_eq!(check_item_for(&error, false), idle_item);
+        assert_eq!(check_item_for(&UpdateStatus::Idle, true), idle_item);
+    }
+
+    #[test]
+    fn header_mentions_an_available_update_only_when_enabled() {
+        let available = UpdateStatus::Available {
+            tag: "v9.9.9".into(),
+            url: String::new(),
+            checked_at: String::new(),
+        };
+        assert_eq!(header_label_for("1.2.3", &UpdateStatus::Idle), "Klaar v1.2.3");
+        assert_eq!(
+            header_label_for("1.2.3", &available).contains("Update available"),
+            update_check::ENABLED
+        );
+    }
+
     /// The mute menu label resolver returns the action label (i.e. what
     /// clicking will *do*), with the leading `✓` glyph appearing only while
     /// currently muted. Lock the exact strings and the accelerator hint so
