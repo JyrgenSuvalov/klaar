@@ -2,8 +2,9 @@
 ///
 /// Architecture:
 ///   - Two AUHAL AudioUnits: one input, one output (pattern from coreaudio-rs examples)
-///   - Input AudioUnit's `set_input_callback`: reads mic samples → lock-free ring
-///   - Output AudioUnit's `set_render_callback`: drains ring → [`OutputRenderer`]
+///   - Input AudioUnit's `set_input_callback`: reads mic samples → [`ClockBridge`]
+///   - Output AudioUnit's `set_render_callback`: [`DriftReader`] (holds the
+///     bridge at a steady latency across the two clocks) → [`OutputRenderer`]
 ///     (recording tap → ProcessorChain → mute) → output
 ///   - Meter values written to AtomicU32 (f32 bits) on the audio thread
 ///   - ProcessorChain: NoiseGate → ParametricEQ → DeEsser → Compressor → Limiter
@@ -23,7 +24,7 @@ use crate::dsp::mute::{GainRamp, MuteStage};
 use crate::dsp::{DspParams, ProcessorChain};
 use crate::dsp::spectrum::{create_spectrum_pair, SpectrumReader};
 use crate::recording_manager::ClipBlock;
-use crate::rt::AudioRing;
+use crate::rt::{ClockBridge, DriftReader, BRIDGE_CAPACITY};
 
 // ────────────────────────────────────────────────────────────────────────────
 // Constants
@@ -47,6 +48,9 @@ pub struct AudioEngine {
     input_unit: Option<coreaudio::audio_unit::AudioUnit>,
     /// Output AudioUnit (HAL, output enabled)
     output_unit: Option<coreaudio::audio_unit::AudioUnit>,
+    /// The mic → output bridge of the running engine, kept for its
+    /// diagnostics.
+    mic_bridge: Option<Arc<ClockBridge>>,
     state: Arc<AudioEngineState>,
     dsp_params: Arc<DspParams>,
     pub input_device_uid: Option<String>,
@@ -58,6 +62,7 @@ impl AudioEngine {
         Self {
             input_unit: None,
             output_unit: None,
+            mic_bridge: None,
             state,
             dsp_params,
             input_device_uid: None,
@@ -135,10 +140,10 @@ impl AudioEngine {
             )
             .map_err(|e| format!("set output stream format: {e}"))?;
 
-        // ── Lock-free ring buffer (SPSC) ───────────────────────────────────
-        // Sized for ~170 ms at 48 kHz to absorb any callback jitter
-        let ring = Arc::new(AudioRing::new(8192));
-        let ring_in = ring.clone();
+        // ── Mic → output bridge across the two device clocks ──────────────
+        let bridge = Arc::new(ClockBridge::new(BRIDGE_CAPACITY));
+        let mut mic = DriftReader::new(bridge.clone(), sample_rate as f32);
+        let bridge_in = bridge.clone();
 
         let state_in = self.state.clone();
 
@@ -154,7 +159,6 @@ impl AudioEngine {
 
         let mut renderer = OutputRenderer::new(
             self.state.clone(),
-            ring,
             chain,
             MuteStage::new(self.dsp_params.clone(), sample_rate as f32),
             sample_rate as f32,
@@ -173,8 +177,7 @@ impl AudioEngine {
                     // Compute input peak (dBFS) and write to atomic
                     let peak = peak_linear(samples);
                     state_in.set_input_peak(linear_to_db(peak));
-                    // Feed ring
-                    ring_in.push(samples);
+                    bridge_in.push(samples);
                 }
                 Ok(())
             })
@@ -191,6 +194,9 @@ impl AudioEngine {
 
                 if let Some(first) = channels.next() {
                     let first = &mut first[..num_frames];
+                    // The mic is read even during listen-back so it doesn't
+                    // build up a stale backlog to replay afterwards.
+                    mic.read(first);
                     renderer.render(first);
                     // The stream format is mono; mirror defensively if the
                     // device ever hands us more channels.
@@ -225,6 +231,7 @@ impl AudioEngine {
 
         self.input_unit = Some(input_au);
         self.output_unit = Some(output_au);
+        self.mic_bridge = Some(bridge);
         self.input_device_uid = Some(input_uid.to_string());
         self.output_device_uid = Some(output_uid.to_string());
 
@@ -257,7 +264,17 @@ impl AudioEngine {
         self.state.set_input_peak(METER_FLOOR_DB);
         self.state.set_output_peak(METER_FLOOR_DB);
 
-        if self.input_device_uid.is_some() {
+        if let Some(bridge) = self.mic_bridge.take() {
+            let s = bridge.stats();
+            log::info!(
+                "AudioEngine stopped (mic clock drift: {} dropped, {} duplicated, \
+                 {} underrun samples, {} realigns)",
+                s.dropped,
+                s.duplicated,
+                s.underrun_samples,
+                s.realigns,
+            );
+        } else if self.input_device_uid.is_some() {
             log::info!("AudioEngine stopped");
         }
         self.input_device_uid = None;
@@ -320,10 +337,9 @@ fn linear_to_db(linear: f32) -> f32 {
 /// Everything the output render callback owns, kept apart from the CoreAudio
 /// closure so the signal routing can be tested without devices.
 ///
-/// Per block:
-/// 1. Pull the live mic from the input ring (silence on underrun).
-/// 2. If recording, append that raw mic block to the take.
-/// 3. If a listen-back clip is pending, fade the virtual mic out; once it is
+/// Per block, starting from the live mic block in `out`:
+/// 1. If recording, append that raw mic block to the take.
+/// 2. If a listen-back clip is pending, fade the virtual mic out; once it is
 ///    silent, run the clip (not the mic) through the chain and send it to
 ///    the headphone monitor whenever the monitor has room, keeping the
 ///    virtual mic silent. Otherwise run the mic through the chain (when
@@ -331,7 +347,6 @@ fn linear_to_db(linear: f32) -> f32 {
 ///    send it to the virtual mic.
 pub(crate) struct OutputRenderer {
     state: Arc<AudioEngineState>,
-    mic: Arc<AudioRing>,
     chain: ProcessorChain,
     mute: MuteStage,
     /// Fades the virtual mic out before a clip and back in after it, so the
@@ -343,14 +358,12 @@ pub(crate) struct OutputRenderer {
 impl OutputRenderer {
     pub(crate) fn new(
         state: Arc<AudioEngineState>,
-        mic: Arc<AudioRing>,
         chain: ProcessorChain,
         mute: MuteStage,
         sample_rate: f32,
     ) -> Self {
         Self {
             state,
-            mic,
             chain,
             mute,
             listen_back_fade: GainRamp::new(sample_rate),
@@ -358,17 +371,13 @@ impl OutputRenderer {
         }
     }
 
-    /// Fill `out` with the next block for the virtual mic. Real-time safe.
+    /// Turn the mic block in `out` into the next block for the virtual mic.
+    /// Real-time safe.
     #[inline]
     pub(crate) fn render(&mut self, out: &mut [f32]) {
-        let Self { state, mic, chain, mute, listen_back_fade: fade, sample_rate } = self;
+        let Self { state, chain, mute, listen_back_fade: fade, sample_rate } = self;
         let sr = *sample_rate;
         let processing = state.processing_enabled.load(Ordering::Relaxed);
-
-        // The mic is drained even during playback so it doesn't build up a
-        // stale backlog to replay afterwards.
-        let got = mic.pop(out);
-        out[got..].fill(0.0);
 
         // Record the raw mic: a take can then be auditioned against any
         // settings, and is never processed twice on playback.
@@ -461,6 +470,7 @@ fn run_chain(
 mod tests {
     use super::*;
     use crate::recording_manager::Playback;
+    use crate::rt::AudioRing;
     use approx::assert_relative_eq;
 
     // ── OutputRenderer ───────────────────────────────────────────────────────
@@ -471,7 +481,6 @@ mod tests {
     struct Rig {
         state: Arc<AudioEngineState>,
         params: Arc<DspParams>,
-        mic: Arc<AudioRing>,
         renderer: OutputRenderer,
     }
 
@@ -480,21 +489,18 @@ mod tests {
             let state = Arc::new(AudioEngineState::new());
             state.processing_enabled.store(processing, Ordering::Relaxed);
             let params = Arc::new(DspParams::new());
-            let mic = Arc::new(AudioRing::new(8192));
             let renderer = OutputRenderer::new(
                 state.clone(),
-                mic.clone(),
                 ProcessorChain::new(params.clone(), SR),
                 MuteStage::new(params.clone(), SR),
                 SR,
             );
-            Self { state, params, mic, renderer }
+            Self { state, params, renderer }
         }
 
-        /// Feed one mic block and render one output block of the same size.
+        /// Render one mic block into one output block of the same size.
         fn render(&mut self, mic_block: &[f32]) -> Vec<f32> {
-            self.mic.push(mic_block);
-            let mut out = vec![f32::NAN; mic_block.len()];
+            let mut out = mic_block.to_vec();
             self.renderer.render(&mut out);
             out
         }
@@ -523,14 +529,6 @@ mod tests {
         let mut rig = Rig::new(false);
         let input = sine(BLOCK, 0.5);
         assert_eq!(rig.render(&input), input);
-    }
-
-    #[test]
-    fn mic_underrun_is_silence() {
-        let mut rig = Rig::new(false);
-        let mut out = vec![f32::NAN; BLOCK];
-        rig.renderer.render(&mut out);
-        assert!(out.iter().all(|&s| s == 0.0));
     }
 
     fn assert_mute_silences_output(processing: bool) {
@@ -635,7 +633,6 @@ mod tests {
         // Second half block of the clip.
         let out = rig.render(&vec![0.1; BLOCK]);
         assert!(is_silent(&out));
-        assert!(rig.mic.is_empty(), "mic must be drained during playback");
 
         let mut resumed = Vec::new();
         for _ in 0..30 {
