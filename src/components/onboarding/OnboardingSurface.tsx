@@ -34,7 +34,7 @@ interface Props {
  *
  * Screens:
  *   install-needed   — first-launch install prompt (D2 scenario A)
- *   post-install-apps — configure-conferencing-apps screen (amendment A7)
+ *   post-install-apps — configure-conferencing-apps screen
  *   load-pending     — driver on disk, not enumerable (D2 scenario C / D3 timeout)
  *   install-failure  — CopyFailed dialog (D5; RestartFailed retired when
  *                      install stopped touching coreaudiod)
@@ -181,8 +181,8 @@ export function OnboardingSurface({
       );
 
     case "update-required":
-      // Per task 8.1: update routes through `install_driver` and so inherits
-      // the new reboot-required transition automatically. On success we set
+      // The update routes through `install_driver` and so inherits the
+      // reboot-required transition automatically. On success we set
       // the file-backed flag and render the reboot prompt rather than
       // immediately dismissing to the main UI. The update path uses
       // `handleUpdateSuccess` (no `pendingPostInstallApps`) — repeat users

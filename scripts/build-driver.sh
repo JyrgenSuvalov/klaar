@@ -31,10 +31,9 @@
 #                                        # driver_log_property! macros
 #                                        # enabled (cargo --features
 #                                        # dev-logging). DO NOT ship — the
-#                                        # synchronous disk I/O slows
-#                                        # coreaudiod enumeration enough to
-#                                        # trip install_driver's poll
-#                                        # deadline.
+#                                        # synchronous disk I/O on every HAL
+#                                        # callback dramatically slows
+#                                        # coreaudiod's device enumeration.
 #
 # Required on the PATH: cargo (with host + cross targets installed), lipo,
 # codesign. The script fails loudly if any step exits non-zero.

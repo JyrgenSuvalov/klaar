@@ -1,7 +1,6 @@
 //! Rust-owned GitHub release update check.
 //!
-//! Implements the `app-update-check` capability: HTTP fetch, JSON parse,
-//! semver compare, on-disk cache, state machine, and an `update_status`
+//! Owns the whole pipeline: HTTP fetch, JSON parse, semver compare, on-disk cache, state machine, and an `update_status`
 //! event consumed by the in-window banner and the tray menu rebuild.
 //!
 //! ## Triggers
@@ -33,8 +32,9 @@
 //! It MUST remain `false` while the source repo `JyrgenSuvalov/klaar` is
 //! private — unauthenticated calls to a private repo's `/releases/latest`
 //! return 404, which would permanently lodge the state machine in
-//! `Error { kind: Parse }`. Re-enabling is a single-commit flip per the
-//! `update-check-kill-switch` capability spec.
+//! `Error { kind: Parse }`. Re-enabling is a single-commit flip of this
+//! constant and its frontend mirror, `UPDATE_CHECK_ENABLED` in
+//! `src/lib/updateCheck.ts`.
 //!
 //! ## State machine
 //!
@@ -68,7 +68,7 @@ use tokio::sync::{mpsc, Mutex, MutexGuard, RwLock};
 /// Compile-time kill-switch for the entire update-check pipeline.
 ///
 /// MUST be `false` while `JyrgenSuvalov/klaar` is a private repository.
-/// See module docs and the `update-check-kill-switch` capability spec.
+/// See the module docs.
 pub const ENABLED: bool = true;
 
 /// Endpoint queried for the latest stable release.

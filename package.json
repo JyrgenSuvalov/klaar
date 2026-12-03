@@ -22,7 +22,6 @@
     "build-driver": "bash scripts/build-driver.sh",
     "stage-driver": "bash scripts/stage-driver.sh",
     "verify-bundle": "bash scripts/verify-bundle.sh",
-    "build:driver": "bash scripts/build-driver.sh",
     "build:release": "bash scripts/build-release.sh",
     "build:release:universal": "KLAAR_DRIVER_UNIVERSAL=1 bash scripts/build-release.sh",
     "test": "vitest run",

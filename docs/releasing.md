@@ -7,7 +7,7 @@ Releases are produced by two GitHub Actions workflows in
   dispatches the build (runs on `ubuntu-latest`).
 - `release.yml` — runs gates, builds the universal DMG via
   `pnpm build:release:universal`, and creates a **draft** GitHub Release
-  with the DMG attached (runs on `macos-14`).
+  with the DMG attached (runs on `macos-15`).
 
 Neither workflow code-signs or notarizes. Klaar ships ad-hoc signed.
 
@@ -27,7 +27,8 @@ Neither workflow code-signs or notarizes. Klaar ships ad-hoc signed.
 
 ## Manual override: tag was bumped by hand
 
-If you bumped the four version sites and pushed the tag yourself, skip
+If you bumped the three version sites (and `src-tauri/Cargo.lock`, see
+below) and pushed the tag yourself, skip
 `release-prepare` entirely:
 
 1. Open **Actions** → **release** → **Run workflow**.

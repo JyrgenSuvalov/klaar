@@ -7,8 +7,7 @@
  * always-available signal for a menu-bar app. That's why this store lives
  * on the frontend rather than in the Rust update-check pipeline: keeping
  * dismissed tags out of the Rust state by construction means the tray can
- * never accidentally honour a dismissal. (See decision 5 of the
- * `background-update-check` design.)
+ * never accidentally honour a dismissal.
  *
  * Persistence backend is `localStorage` — the data is small, ephemeral by
  * nature, and survives quit-and-relaunch within the WebKit profile (which

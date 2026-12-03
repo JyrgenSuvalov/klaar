@@ -65,17 +65,17 @@ codesign -dv driver/target/release/Klaar.driver
 # Signature=adhoc
 ```
 
-CI should set `KLAAR_DRIVER_UNIVERSAL=1` before invoking the build; local
-dev can skip it.
+`pnpm build:release:universal` sets it for the whole release build (the
+release workflow uses that); local dev and the CI checks build host-arch
+only.
 
 ### Driver debug logging (dev-only)
 
 `driver_log!` and `driver_log_property!` write synchronously to
 `/tmp/klaar-driver.log` from inside every CoreAudio HAL property
 callback. That's useful when debugging enumeration issues but it must not
-ship — the per-callback disk I/O is slow enough to push coreaudiod's
-initial device rescan past `install_driver`'s poll deadline on real user
-machines.
+ship — the synchronous per-callback disk I/O dramatically slows
+coreaudiod's device enumeration.
 
 The macros are gated on the `dev-logging` cargo feature. It is **off** by
 default. Opt in during a local build:
@@ -84,12 +84,12 @@ default. Opt in during a local build:
 KLAAR_DRIVER_DEV_LOGGING=1 scripts/build-driver.sh
 # or, combined with a universal build:
 KLAAR_DRIVER_UNIVERSAL=1 KLAAR_DRIVER_DEV_LOGGING=1 scripts/build-driver.sh
-# or, driving cargo directly:
+# or, from driver/, to check it compiles (doesn't assemble the bundle):
 cargo build --release --features dev-logging
 ```
 
 Shipped release builds (default, no env var) produce no log file.
-Verify after a plain `scripts/build-driver.sh` + `dev-install.sh` cycle:
+Verify after a plain `driver/dev-install.sh` cycle:
 `/tmp/klaar-driver.log` should not grow during device enumeration or
 steady-state playback.
 
@@ -101,10 +101,12 @@ signature; re-signing after that copy is not required.
 
 ### Note on the driver build pipeline
 
-The driver crate doesn't use a `build.rs` — it relies on
-`driver/linker-bundle.sh` as a cargo linker wrapper to produce MH_BUNDLE
-instead of MH_DYLIB. All post-build steps (lipo, codesign) live in
-`scripts/build-driver.sh`; `stage-driver.sh` handles the final copy.
+The driver crate has no `build.rs`. `driver/.cargo/config.toml` sets
+`driver/linker-bundle.sh` as the linker for both macOS targets, so cargo
+produces an MH_BUNDLE instead of an MH_DYLIB. That config is only picked
+up when cargo runs from inside `driver/`. All post-build steps (lipo,
+codesign) live in `scripts/build-driver.sh`; `stage-driver.sh` handles the
+final copy.
 
 ## Code signing
 
@@ -198,37 +200,61 @@ Use `pnpm tauri build` only when iterating on the build itself.
 
 ## DMG packaging
 
-The DMG produced by `pnpm build:release` contains `Klaar.app`. We also
-ship `driver/uninstall.command` at the DMG root so users who've deleted
-the app can still remove the driver.
+The DMG produced by `pnpm build:release` contains `Klaar.app`, an
+`Applications` link, and `driver/uninstall.command` at its root so users
+who've deleted the app can still remove the driver.
 
-Tauri's DMG bundler doesn't currently copy arbitrary files to the DMG root.
-Until that's wired up (via a `dmg.with` config or a custom bundle hook), the
-uninstall script must be added manually:
+Tauri's DMG bundler can't add extra files to the image or record icon
+positions for them, so `scripts/finalize-dmg.sh` (step 4 of the release
+chain above) post-processes every DMG the bundler produced: it converts
+the image to read-write, copies `uninstall.command` in, drives Finder via
+AppleScript to lay out the three icons, then re-compresses and verifies
+the image in place. Driving Finder is why macOS may ask once to let your
+terminal control Finder. The script is idempotent; to re-run it on an
+existing DMG:
 
-1. `pnpm build:release` — produces `src-tauri/target/release/bundle/dmg/Klaar_<ver>.dmg` (and verifies the bundled `.app`).
-2. `hdiutil attach <dmg>`.
-3. Drop `driver/uninstall.command` onto the mounted image.
-4. Eject + re-compress.
+```bash
+bash scripts/finalize-dmg.sh <path-to-dmg>
+```
 
-A scripted hook for this lives in `scripts/` — fill in as the DMG tooling
-solidifies.
+The DMG is named `Klaar_<version>_<arch>.dmg` and lands in
+`src-tauri/target/release/bundle/dmg/` (e.g. `Klaar_0.3.1_aarch64.dmg`),
+or in `src-tauri/target/universal-apple-darwin/release/bundle/dmg/` as
+`Klaar_<version>_universal.dmg` for `pnpm build:release:universal`.
 
-## Frontend update-check
+## Update check
 
-`src/lib/updateCheck.ts` polls
-`https://api.github.com/repos/JyrgenSuvalov/klaar/releases/latest` at
-most once every 24 hours. The response is cached to
-`~/Library/Application Support/Klaar/update-check.json`. Dismissed tags
-are stored in the same file. Failures are silent — we never show a
-network-error UI here.
+The update check runs in Rust, in `src-tauri/src/update_check.rs`. It
+fetches `https://api.github.com/repos/JyrgenSuvalov/klaar/releases/latest`,
+compares the tag with the running version, and broadcasts the result as
+the `update_status` event. Background checks run 30 s after launch, 10 s
+after each system wake, and every 6 hours while the app runs; they skip
+the network while the cached result is less than 24 hours old. A failed
+background check doesn't refresh the cache and is retried with backoff
+(2 minutes, doubling, capped at 6 hours), so a flaky network doesn't hide
+a release for a day. Background failures are silent. The tray's
+**Check for Updates…** always fetches and shows its result in a dialog.
 
-Relevant Tauri config:
+The cache is `~/Library/Application Support/eu.jyrkki.Klaar/update-check.json`
+(Tauri's app-data directory, named after the bundle identifier). Tags the
+user dismissed from the banner are kept separately, in the webview's
+`localStorage` (`src/state/dismissedUpdateTagsStore.ts`), so dismissing
+the banner never hides the tray's "update available" item.
 
-- `tauri.conf.json` CSP adds `https://api.github.com` to `connect-src`.
-- `capabilities/default.json` allows `opener:allow-open-url` (for the
-  release-page link) and `clipboard-manager:allow-write-text` (for the
-  install-failure diagnostics copy).
+`src/lib/updateCheck.ts` is only the frontend bridge: it subscribes to the
+event and seeds the initial state. The webview makes no HTTP requests, so
+the CSP's `connect-src` in `tauri.conf.json` allows only IPC and does not
+include `api.github.com`.
+
+`ENABLED` in `update_check.rs` switches the whole feature off (triggers,
+IPC, tray item, banner); `UPDATE_CHECK_ENABLED` in `src/lib/updateCheck.ts`
+mirrors it and must be flipped in the same commit. It is on because the
+repository is public; turn it off if the repository ever goes private, as
+the unauthenticated API call gets a 404 there.
+
+`capabilities/default.json` allows `opener:allow-open-url` (for the
+release-page link) and `clipboard-manager:allow-write-text` (for the
+install-failure diagnostics copy).
 
 ## CoreAudio listener kinds
 
@@ -275,7 +301,7 @@ Raycast, `cargo tauri dev`) cold-launch behaviour is unchanged.
 
 ```bash
 cargo build --manifest-path src-tauri/Cargo.toml --release
-./src-tauri/target/release/Klaar --launched-at-login
+./src-tauri/target/release/klaar --launched-at-login
 # → tray icon appears, no window opens.
 ```
 

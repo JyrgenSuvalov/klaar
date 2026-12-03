@@ -20,7 +20,7 @@ mach2 = "0.7"
 # to /tmp/klaar-driver.log on every CoreAudio HAL callback. Useful for
 # debugging enumeration / property plumbing; *must not* be enabled in shipped
 # builds — the synchronous disk I/O inside property callbacks dramatically
-# slows coreaudiod's initial device rescan (see GitHub issue #21).
+# slows coreaudiod's initial device rescan.
 #
 # Invoke via `cargo build --release --features dev-logging`, or via the
 # `KLAAR_DRIVER_DEV_LOGGING=1` env var recognised by

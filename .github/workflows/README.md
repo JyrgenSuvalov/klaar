@@ -31,7 +31,7 @@ This directory contains the release automation for Klaar.
   1. Verifies `package.json.version` matches the tag.
   2. Sets up Node 24 / pnpm and the Rust version pinned in `rust-toolchain.toml` (both Darwin targets).
   3. Runs gates: `pnpm typecheck`, `pnpm lint`, `pnpm test`,
-     `cargo test --workspace` (per workspace).
+     `cargo test --workspace` in `src-tauri/` and in `driver/`.
   4. Runs `pnpm build:release:universal`.
   5. Creates the GitHub Release as a **draft** with auto-generated notes
      (or leaves an existing draft's notes untouched on re-runs).
@@ -70,6 +70,3 @@ This directory contains the release automation for Klaar.
 - No PATs, no Apple secrets, no non-default tokens. Everything uses the
   default `GITHUB_TOKEN`.
 - No automatic publishing. Drafts only.
-
-See the spec at `openspec/specs/release-automation/spec.md` (synced from
-the change once archived) for the formal contracts.
