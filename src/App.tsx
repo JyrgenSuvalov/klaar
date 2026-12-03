@@ -93,7 +93,7 @@ export default function App() {
 
             {/* Device selectors — allowed to shrink */}
             <div className="flex-1 min-w-0">
-              <DeviceSelector compact />
+              <DeviceSelector />
             </div>
 
             {/* I/O meters — right-aligned */}
@@ -143,7 +143,7 @@ export default function App() {
             <div className="w-px h-4 shrink-0" style={{ backgroundColor: "var(--color-border)" }} />
 
             {/* Processing toggle */}
-            <ProcessingToggle compact />
+            <ProcessingToggle />
 
             {/* Divider */}
             <div className="w-px h-4 shrink-0" style={{ backgroundColor: "var(--color-border)" }} />

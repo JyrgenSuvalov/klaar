@@ -16,7 +16,7 @@ import type { OnboardingScreen, InstallError } from "./types";
 
 export const STORAGE_KEY_ACTIVE_SCREEN = "klaar.onboarding.activeScreen";
 export const STORAGE_KEY_MOUNT_COUNT = "klaar.onboarding.mountCount";
-export const STORAGE_KEY_DEFERRED_DRIVER_UPDATE = "klaar.onboarding.deferredDriverUpdate";
+const STORAGE_KEY_DEFERRED_DRIVER_UPDATE = "klaar.onboarding.deferredDriverUpdate";
 
 const TERMINAL_KINDS = new Set<OnboardingScreen["kind"]>([
   "install-failure",

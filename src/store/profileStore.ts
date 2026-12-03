@@ -121,7 +121,6 @@ interface ProfileActions {
   deleteProfile: (id: string) => Promise<void>;
   setAutoLaunch: (enabled: boolean) => Promise<void>;
   restoreSession: () => Promise<RestoreSessionResult>;
-  setActiveProfile: (id: string | null, name: string | null) => void;
   clearProfileError: () => void;
 }
 
@@ -334,9 +333,5 @@ export const useProfileStore = create<ProfileStore>((set, get) => ({
       set({ isLoading: false });
       throw err;
     }
-  },
-
-  setActiveProfile: (id, name) => {
-    set({ activeProfileId: id, activeProfileName: name });
   },
 }));

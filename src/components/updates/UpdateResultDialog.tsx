@@ -81,13 +81,6 @@ function errorCopy(kind: ErrorKind): DialogCopy {
         title: "Update check failed",
         body: "Couldn't parse the latest release info. Please report this.",
       };
-    case "disabled":
-      // Defensive — the kill-switch path never fires `update_manual_result`,
-      // but we keep the branch exhaustive so the type system enforces it.
-      return {
-        title: "Update check disabled",
-        body: "Update checks are disabled in this build.",
-      };
   }
 }
 

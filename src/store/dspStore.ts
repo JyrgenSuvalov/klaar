@@ -3,7 +3,6 @@ import { invoke } from "@tauri-apps/api/core";
 
 import {
   DEFAULT_DSP_STATE,
-  DEFAULT_EQ_BAND,
   DEFAULT_EQ_BANDS,
   type DspState,
   type EffectName,
@@ -36,8 +35,6 @@ interface DspActions {
   setBypass: (effect: EffectName, bypassed: boolean) => Promise<void>;
   /** Merge a partial EqBand update into band[index] and sync to backend */
   setEqBand: (index: number, partial: Partial<EqBand>) => Promise<void>;
-  /** Reset all DSP params to defaults (local only, no IPC) */
-  resetToDefaults: () => void;
   /** Bulk replace all DSP state (used by profile load — no IPC, backend already updated) */
   bulkSetState: (state: DspState) => void;
 }
@@ -49,7 +46,6 @@ type DspStore = DspState & DspActions;
 export const useDspStore = create<DspStore>((set, get) => ({
   ...structuredClone(DEFAULT_DSP_STATE),
 
-  // ── Task 1.2: setParam ─────────────────────────────────────────────────
   setParam: async (effect, param, value) => {
     // Capture previous value for potential rollback
     const prev = get()[effect][param];
@@ -70,7 +66,6 @@ export const useDspStore = create<DspStore>((set, get) => ({
     }
   },
 
-  // ── Task 1.3: setBypass ────────────────────────────────────────────────
   setBypass: async (effect, bypassed) => {
     const prev = get()[effect].bypassed;
 
@@ -88,7 +83,6 @@ export const useDspStore = create<DspStore>((set, get) => ({
     }
   },
 
-  // ── Task 1.4: setEqBand ────────────────────────────────────────────────
   setEqBand: async (index, partial) => {
     if (index < 0 || index >= DEFAULT_EQ_BANDS.length) return;
 
@@ -124,17 +118,5 @@ export const useDspStore = create<DspStore>((set, get) => ({
     }
   },
 
-  resetToDefaults: () => set(structuredClone(DEFAULT_DSP_STATE)),
-
   bulkSetState: (state: DspState) => set(structuredClone(state)),
 }));
-
-// ── Typed selectors (memoised by Zustand) ──────────────────────────────────
-
-export const selectNoiseGate = (s: DspStore) => s.noiseGate;
-export const selectEq = (s: DspStore) => s.eq;
-export const selectDeEsser = (s: DspStore) => s.deEsser;
-export const selectCompressor = (s: DspStore) => s.compressor;
-export const selectLimiter = (s: DspStore) => s.limiter;
-
-export { DEFAULT_EQ_BAND };

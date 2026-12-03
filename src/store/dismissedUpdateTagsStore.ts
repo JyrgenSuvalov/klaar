@@ -55,8 +55,6 @@ interface DismissedUpdateTagsState {
   dismissedTags: string[];
   /** Add a tag to the dismissed set. Idempotent — duplicates are no-ops. */
   dismiss: (tag: string) => void;
-  /** True iff the tag is currently in the dismissed set. */
-  isDismissed: (tag: string) => boolean;
   /**
    * Test-only helper. Wipes the in-memory and persisted state. Not used by
    * production code — the only ways tags leave the set in production are a
@@ -76,7 +74,6 @@ export const useDismissedUpdateTagsStore = create<DismissedUpdateTagsState>(
       saveToStorage(next);
       set({ dismissedTags: next });
     },
-    isDismissed: (tag: string) => get().dismissedTags.includes(tag),
     _resetForTests: () => {
       try {
         globalThis.localStorage?.removeItem(STORAGE_KEY);

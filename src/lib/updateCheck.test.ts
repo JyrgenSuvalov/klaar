@@ -9,10 +9,8 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 
 import {
-  UPDATE_CHECK_ENABLED,
   UPDATE_STATUS_EVENT,
   subscribeUpdateStatus,
-  invokeCheck,
   getUpdateStatus,
   type UpdateStatus,
 } from "./updateCheck";
@@ -25,15 +23,6 @@ const listenMock = listen as unknown as ReturnType<typeof vi.fn>;
 beforeEach(() => {
   invokeMock.mockReset();
   listenMock.mockReset();
-});
-
-describe("UPDATE_CHECK_ENABLED kill-switch", () => {
-  it("is enabled now that JyrgenSuvalov/klaar is public", () => {
-    // The kill-switch flipped to `true` when the source repo went public.
-    // Re-flipping to `false` would suppress all triggers and IPC; only do
-    // that intentionally (e.g., if rate-limit issues recur).
-    expect(UPDATE_CHECK_ENABLED).toBe(true);
-  });
 });
 
 describe("subscribeUpdateStatus", () => {
@@ -63,22 +52,6 @@ describe("subscribeUpdateStatus", () => {
   });
 });
 
-describe("invokeCheck", () => {
-  it("invokes check_for_app_update with the force flag", async () => {
-    invokeMock.mockResolvedValueOnce(undefined);
-    await invokeCheck(true);
-    expect(invokeMock).toHaveBeenCalledWith("check_for_app_update", {
-      force: true,
-    });
-  });
-
-  it("swallows IPC errors so a tray click never throws", async () => {
-    invokeMock.mockRejectedValueOnce(new Error("boom"));
-    // Should resolve, not throw.
-    await expect(invokeCheck(false)).resolves.toBeUndefined();
-  });
-});
-
 describe("getUpdateStatus", () => {
   it("returns the Rust snapshot on success", async () => {
     const snapshot: UpdateStatus = {
@@ -95,31 +68,5 @@ describe("getUpdateStatus", () => {
   it("falls back to idle when the IPC errors", async () => {
     invokeMock.mockRejectedValueOnce(new Error("boom"));
     expect(await getUpdateStatus()).toEqual({ kind: "idle" });
-  });
-});
-
-describe("UpdateStatus shape (IPC contract)", () => {
-  it("has the five tagged variants matching the Rust enum", () => {
-    const samples: UpdateStatus[] = [
-      { kind: "idle" },
-      { kind: "checking", manual: true },
-      { kind: "up_to_date", checked_at: "2026-04-01T00:00:00Z" },
-      {
-        kind: "available",
-        tag: "v1.4.0",
-        url: "https://example/v1.4.0",
-        checked_at: "2026-04-01T00:00:00Z",
-      },
-      { kind: "error", error: "network", checked_at: "2026-04-01T00:00:00Z" },
-    ];
-    for (const s of samples) {
-      const json = JSON.stringify(s);
-      const parsed = JSON.parse(json) as UpdateStatus;
-      expect(parsed.kind).toBe(s.kind);
-    }
-  });
-
-  it("event channel name matches the Rust constant", () => {
-    expect(UPDATE_STATUS_EVENT).toBe("update_status");
   });
 });
