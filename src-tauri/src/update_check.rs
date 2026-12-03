@@ -6,13 +6,25 @@
 //!
 //! ## Triggers
 //!
-//! - **T1 (launch)**: spawned by [`register`] after a 30s grace period.
+//! - **T1 (launch)**: fires after a 30s grace period.
 //! - **T3 (system wake)**: `NSWorkspaceDidWakeNotification` observer on
-//!   `[NSWorkspace sharedWorkspace].notificationCenter`.
+//!   `[NSWorkspace sharedWorkspace].notificationCenter`. The check runs
+//!   [`WAKE_DELAY`] after the most recent wake so Wi-Fi has time to
+//!   associate; a burst of wakes collapses into one check.
+//! - **Periodic**: every [`PERIODIC_INTERVAL`] while the app runs, so a Mac
+//!   that never sleeps still notices new releases.
 //! - **T5 (manual)**: tray menu "Check for Updates…" → IPC
 //!   [`check_for_app_update`] with `force = true`.
 //!
-//! T1 and T3 honour the 24h freshness cache; T5 always bypasses it.
+//! T1, T3 and the periodic trigger share one scheduler task
+//! ([`run_background_triggers`]) and honour the 24h freshness cache; T5
+//! always bypasses it. Only a successful fetch refreshes the cache, so a
+//! failed background check is retried by the next trigger instead of being
+//! served as "up to date" for a day.
+//!
+//! At most one check runs at a time: a background trigger that finds a check
+//! in flight is dropped (that check will publish a result), while a manual
+//! check waits for it and then runs its own fetch.
 //!
 //! ## Kill-switch contract
 //!
@@ -33,18 +45,21 @@
 //!
 //!   For manual checks, UpToDate / Error auto-revert to Idle (or the prior
 //!   Available, if cached) after ~5 s so transient tray feedback unwinds.
+//!   A failed background check keeps showing a cached newer release as
+//!   Available rather than hiding it behind a silent Error.
 //! ```
 
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tauri::path::BaseDirectory;
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
-use tokio::sync::RwLock;
+use tokio::sync::{mpsc, Mutex, MutexGuard, RwLock};
 
 // ────────────────────────────────────────────────────────────────────────────
 // Kill-switch
@@ -64,13 +79,30 @@ const RELEASE_URL: &str =
 /// than waiting indefinitely; background-check failures are silent anyway.
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Freshness window for the on-disk cache. T1/T3 skip the network call when
-/// `last_checked_at < 24h` ago; T5 always bypasses.
+/// Freshness window for the on-disk cache. Background triggers (T1, T3,
+/// periodic) skip the network call when `last_checked_at < 24h` ago; T5
+/// always bypasses.
 const CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Grace period at app launch before T1 fires the first background check —
 /// gives the audio engine startup path room to settle.
 const LAUNCH_GRACE: Duration = Duration::from_secs(30);
+
+/// Delay between a system wake and the check it triggers. Right after wake
+/// Wi-Fi is usually still associating, so an immediate fetch fails.
+const WAKE_DELAY: Duration = Duration::from_secs(10);
+
+/// Interval of the periodic background trigger. Shorter than [`CACHE_TTL`]
+/// so a tick that lands on a fresh cache doesn't push the next real check
+/// towards two days; the gate still keeps network calls to about one a
+/// day. Measured on the monotonic clock, which does not advance while the
+/// Mac sleeps — wakes have their own trigger.
+const PERIODIC_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// First retry delay after a failed background fetch. Doubles on each
+/// further failure, capped at [`PERIODIC_INTERVAL`], so a flaky network
+/// right after wake doesn't leave the check waiting for the next wake.
+const RETRY_INITIAL: Duration = Duration::from_secs(2 * 60);
 
 /// How long manual `UpToDate` / `Error` feedback stays in the tray before
 /// auto-reverting (to `Idle` or the prior `Available`).
@@ -146,8 +178,9 @@ pub enum ErrorKind {
 /// the trade vs. parsing both shapes and risking a freshness false-positive.
 #[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq)]
 pub struct UpdateCacheV2 {
-    /// RFC3339 UTC timestamp of the last fetch attempt (success or failure).
-    /// Empty string when never written.
+    /// RFC3339 UTC timestamp of the last successful fetch. Failed fetches
+    /// never touch the cache, so this always describes data that was really
+    /// observed. Empty string when never written.
     #[serde(default)]
     pub last_checked_at: String,
     /// Most recent stable tag observed, if any.
@@ -225,16 +258,16 @@ pub fn is_newer_than(candidate: &str, current: &str) -> Result<bool, ErrorKind> 
     Ok(cand > curr)
 }
 
-/// True iff the cache's `last_checked_at` is within [`CACHE_TTL`] of now.
-fn cache_is_fresh(cache: &UpdateCacheV2) -> bool {
+/// True iff the cache's `last_checked_at` is within [`CACHE_TTL`] of `now`.
+/// A timestamp in the future (clock moved backwards) counts as stale.
+fn cache_is_fresh(cache: &UpdateCacheV2, now: DateTime<Utc>) -> bool {
     if cache.last_checked_at.is_empty() {
         return false;
     }
-    let Ok(checked) = chrono::DateTime::parse_from_rfc3339(&cache.last_checked_at)
-    else {
+    let Ok(checked) = DateTime::parse_from_rfc3339(&cache.last_checked_at) else {
         return false;
     };
-    let elapsed = Utc::now().signed_duration_since(checked.with_timezone(&Utc));
+    let elapsed = now.signed_duration_since(checked.with_timezone(&Utc));
     let elapsed_secs = elapsed.num_seconds();
     elapsed_secs >= 0 && (elapsed_secs as u64) < CACHE_TTL.as_secs()
 }
@@ -287,7 +320,7 @@ pub async fn fetch_latest_release(
 }
 
 // ────────────────────────────────────────────────────────────────────────────
-// Pure transition predicates
+// Pure decision logic
 // ────────────────────────────────────────────────────────────────────────────
 
 /// True iff the transition `prev -> next` should toggle the tray's transient
@@ -317,6 +350,239 @@ fn manual_result_event_transition(prev: &UpdateStatus, next: &UpdateStatus) -> b
         )
 }
 
+/// The cached release, if it is newer than the running version.
+fn cached_newer_release(cache: &UpdateCacheV2, current_version: &str) -> Option<UpdateStatus> {
+    let (tag, url) = (cache.latest_tag.as_ref()?, cache.latest_url.as_ref()?);
+    is_newer_than(tag, current_version)
+        .unwrap_or(false)
+        .then(|| UpdateStatus::Available {
+            tag: tag.clone(),
+            url: url.clone(),
+            checked_at: cache.last_checked_at.clone(),
+        })
+}
+
+/// Terminal state derived from the cache alone (freshness hit, or a
+/// response without a stable release): `Available` if the cached tag is
+/// newer than the running version, otherwise `UpToDate`.
+fn status_from_cache(cache: &UpdateCacheV2, current_version: &str) -> UpdateStatus {
+    cached_newer_release(cache, current_version).unwrap_or_else(|| UpdateStatus::UpToDate {
+        checked_at: cache.last_checked_at.clone(),
+    })
+}
+
+/// Where transient manual feedback (`UpToDate` / `Error`) settles once it
+/// has been shown: the cached newer release if there is one, else `Idle`.
+fn resting_state(cache: &UpdateCacheV2, current_version: &str) -> UpdateStatus {
+    cached_newer_release(cache, current_version).unwrap_or(UpdateStatus::Idle)
+}
+
+/// What a `check()` call should do before touching the network.
+#[derive(Debug, PartialEq)]
+enum CheckPlan {
+    /// Go to the network.
+    Fetch,
+    /// Background trigger within the freshness window: publish this
+    /// cache-derived state without a `Checking` flicker.
+    Serve(UpdateStatus),
+    /// Background trigger within the freshness window while a manual
+    /// result is still on screen: leave it, its auto-revert settles on the
+    /// same cached data.
+    Skip,
+}
+
+fn plan_check(
+    cache: &UpdateCacheV2,
+    force: bool,
+    manual_feedback_showing: bool,
+    current_version: &str,
+    now: DateTime<Utc>,
+) -> CheckPlan {
+    if force || !cache_is_fresh(cache, now) {
+        CheckPlan::Fetch
+    } else if manual_feedback_showing {
+        CheckPlan::Skip
+    } else {
+        CheckPlan::Serve(status_from_cache(cache, current_version))
+    }
+}
+
+/// Result of a network attempt: the state to publish, and the cache to
+/// persist (`None` = leave the on-disk cache untouched).
+#[derive(Debug, PartialEq)]
+struct FetchOutcome {
+    status: UpdateStatus,
+    cache: Option<UpdateCacheV2>,
+}
+
+/// Turn a fetch result into the next state and cache. Only a response that
+/// yields a usable answer refreshes the cache; any failure leaves it alone
+/// so the next background trigger retries instead of serving stale data as
+/// fresh. A background failure keeps a cached newer release visible.
+fn resolve_fetch(
+    result: Result<GitHubRelease, ErrorKind>,
+    cache: &UpdateCacheV2,
+    current_version: &str,
+    now: &str,
+    manual: bool,
+) -> FetchOutcome {
+    let failure = |error: ErrorKind| {
+        let status = match cached_newer_release(cache, current_version) {
+            Some(available) if !manual => available,
+            _ => UpdateStatus::Error { error, checked_at: now.to_string() },
+        };
+        FetchOutcome { status, cache: None }
+    };
+
+    let release = match result {
+        Ok(release) => release,
+        Err(kind) => return failure(kind),
+    };
+    let mut new_cache = UpdateCacheV2 {
+        last_checked_at: now.to_string(),
+        ..cache.clone()
+    };
+
+    let is_stable = !release.prerelease.unwrap_or(false) && !release.draft.unwrap_or(false);
+    let Some(tag) = release.tag_name.filter(|_| is_stable) else {
+        // Stable-only filter: refresh the timestamp, keep the cached tag.
+        return FetchOutcome {
+            status: status_from_cache(&new_cache, current_version),
+            cache: Some(new_cache),
+        };
+    };
+    let newer = match is_newer_than(&tag, current_version) {
+        Ok(newer) => newer,
+        Err(kind) => return failure(kind),
+    };
+    let url = release
+        .html_url
+        .unwrap_or_else(|| default_release_url(&tag));
+    new_cache.latest_tag = Some(tag.clone());
+    new_cache.latest_url = Some(url.clone());
+    let status = if newer {
+        UpdateStatus::Available { tag, url, checked_at: now.to_string() }
+    } else {
+        UpdateStatus::UpToDate { checked_at: now.to_string() }
+    };
+    FetchOutcome { status, cache: Some(new_cache) }
+}
+
+/// True iff a check's terminal state is transient manual feedback that
+/// should auto-revert. `Available` is sticky.
+fn needs_manual_revert(manual: bool, status: &UpdateStatus) -> bool {
+    manual && matches!(status, UpdateStatus::UpToDate { .. } | UpdateStatus::Error { .. })
+}
+
+// ────────────────────────────────────────────────────────────────────────────
+// Background trigger scheduler
+// ────────────────────────────────────────────────────────────────────────────
+
+/// What a check run tells the background scheduler.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckOutcome {
+    /// Nothing left to retry: fresh data was fetched or served from cache,
+    /// or another check already had it in hand.
+    Settled,
+    /// A network fetch was attempted and failed.
+    FetchFailed,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct TriggerTiming {
+    launch_grace: Duration,
+    wake_delay: Duration,
+    periodic: Duration,
+    retry_initial: Duration,
+}
+
+const TRIGGER_TIMING: TriggerTiming = TriggerTiming {
+    launch_grace: LAUNCH_GRACE,
+    wake_delay: WAKE_DELAY,
+    periodic: PERIODIC_INTERVAL,
+    retry_initial: RETRY_INITIAL,
+};
+
+/// Delay before retrying a failed background fetch, given the delay used
+/// after the previous consecutive failure (if any): starts at
+/// `retry_initial` and doubles, never exceeding `periodic`.
+fn next_retry_delay(previous: Option<Duration>, timing: &TriggerTiming) -> Duration {
+    previous
+        .map_or(timing.retry_initial, |d| d.saturating_mul(2))
+        .min(timing.periodic)
+}
+
+/// Deadline bookkeeping for [`run_background_triggers`]: how long until the
+/// next check, given what just happened.
+struct Schedule {
+    timing: TriggerTiming,
+    /// Delay armed after the last consecutive failed fetch, if any.
+    retry: Option<Duration>,
+}
+
+impl Schedule {
+    fn new(timing: TriggerTiming) -> Self {
+        Self { timing, retry: None }
+    }
+
+    /// After a check: the periodic interval, or after a failed fetch the
+    /// next backoff step (see [`next_retry_delay`]).
+    fn after_check(&mut self, outcome: CheckOutcome) -> Duration {
+        match outcome {
+            CheckOutcome::Settled => {
+                self.retry = None;
+                self.timing.periodic
+            }
+            CheckOutcome::FetchFailed => {
+                let delay = next_retry_delay(self.retry, &self.timing);
+                self.retry = Some(delay);
+                delay
+            }
+        }
+    }
+
+    /// After a wake: the wake delay. Also resets the backoff — the network
+    /// the earlier fetches failed on is not necessarily the one we woke on.
+    fn after_wake(&mut self) -> Duration {
+        self.retry = None;
+        self.timing.wake_delay
+    }
+}
+
+/// Single owner of the background triggers (launch, wake, periodic). Exactly
+/// one deadline is armed at a time: it starts at the launch grace, every
+/// wake re-arms it [`TriggerTiming::wake_delay`] out (so a burst of wakes
+/// yields one check, after the last), and every check re-arms it a periodic
+/// interval out — or, after a failed fetch, a backoff delay out (see
+/// [`Schedule`]). Runs for the life of the app; a closed wake channel only
+/// stops wake triggers.
+async fn run_background_triggers<F, Fut>(
+    timing: TriggerTiming,
+    mut wakes: mpsc::UnboundedReceiver<()>,
+    mut run_check: F,
+) where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = CheckOutcome>,
+{
+    use tokio::time::{sleep_until, Instant};
+
+    let mut schedule = Schedule::new(timing);
+    let mut deadline = Instant::now() + timing.launch_grace;
+    let mut wakes_open = true;
+    loop {
+        tokio::select! {
+            () = sleep_until(deadline) => {
+                let outcome = run_check().await;
+                deadline = Instant::now() + schedule.after_check(outcome);
+            }
+            wake = wakes.recv(), if wakes_open => match wake {
+                Some(()) => deadline = Instant::now() + schedule.after_wake(),
+                None => wakes_open = false,
+            },
+        }
+    }
+}
+
 // ────────────────────────────────────────────────────────────────────────────
 // Handle (Tauri-managed state)
 // ────────────────────────────────────────────────────────────────────────────
@@ -330,10 +596,9 @@ pub struct UpdateCheckHandle {
 struct HandleInner {
     state: RwLock<UpdateStatus>,
     client: reqwest::Client,
-    /// Monotonically incrementing token used by the auto-revert task to
-    /// detect "did the state change again before my sleep timer fired?".
-    /// Bumped on every `set_status` so a late revert is a no-op when the
-    /// state has moved on.
+    /// Incremented on every committed transition, only while `state` is
+    /// write-locked. The auto-revert task carries the token of the state it
+    /// wants to revert and commits only if nothing has happened since.
     state_token: AtomicU64,
     /// True iff the most recent terminal state (`UpToDate` or `Error`) was
     /// produced by a manual check. The tray reads this to decide whether to
@@ -341,9 +606,91 @@ struct HandleInner {
     /// items. Cleared when the state moves to anything else (auto-revert
     /// or a new background check).
     last_manual_terminal: AtomicBool,
+    /// Held for the whole of a check so overlapping triggers can't
+    /// interleave their `Checking` / terminal transitions.
+    check_lock: Mutex<()>,
     /// URL queried by the network path. Defaults to the GitHub release feed
     /// in production; tests inject a mockito URL.
     url: String,
+}
+
+/// Bookkeeping produced by [`HandleInner::commit`].
+#[derive(Debug, PartialEq)]
+struct Committed {
+    token: u64,
+    manual_result_event: bool,
+}
+
+impl HandleInner {
+    /// Apply `next` to the write-locked `state`, updating the token and the
+    /// manual-terminal flag in the same critical section. With
+    /// `expect_token`, the transition only happens if no other transition
+    /// has been committed since that token was issued.
+    fn commit(
+        &self,
+        state: &mut UpdateStatus,
+        next: UpdateStatus,
+        expect_token: Option<u64>,
+    ) -> Option<Committed> {
+        if expect_token.is_some_and(|t| t != self.state_token.load(Ordering::Acquire)) {
+            return None;
+        }
+        // Two related-but-distinct manual-terminal flags:
+        //
+        //   - tray manual terminal: drives the tray's transient
+        //     "Up to date" / "Couldn't reach GitHub" disabled feedback. Only
+        //     covers `UpToDate` / `Error`; `Available` is intentionally
+        //     excluded (the tray's contextual "Update available: vX.Y.Z →"
+        //     sub-item already surfaces it).
+        //
+        //   - manual result event: drives the frontend's `<UpdateResultDialog>`.
+        //     Covers all three terminals (`UpToDate` / `Available` / `Error`)
+        //     when transitioning out of `Checking { manual: true }`. Background
+        //     terminals (T1 / T3 / periodic) are silent — only the banner +
+        //     tray sub-item surface them.
+        let tray_manual_terminal = tray_manual_terminal_transition(state, &next);
+        let manual_result_event = manual_result_event_transition(state, &next);
+        *state = next;
+        self.last_manual_terminal
+            .store(tray_manual_terminal, Ordering::Release);
+        let token = self.state_token.fetch_add(1, Ordering::AcqRel) + 1;
+        Some(Committed { token, manual_result_event })
+    }
+
+    /// Commit `next` (see [`Self::commit`]), broadcast it and ask the tray to
+    /// rebuild. Broadcasting happens under the state lock so listeners see
+    /// transitions in the order they were committed. Returns the new token,
+    /// or `None` if `expect_token` was stale and nothing changed.
+    async fn set_status<R: Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        next: UpdateStatus,
+        expect_token: Option<u64>,
+    ) -> Option<u64> {
+        let mut guard = self.state.write().await;
+        let committed = self.commit(&mut guard, next.clone(), expect_token)?;
+        let _ = app.emit(UPDATE_STATUS_EVENT, &next);
+        if committed.manual_result_event {
+            let _ = app.emit(UPDATE_MANUAL_RESULT_EVENT, &next);
+        }
+        let app_clone = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            crate::tray::rebuild_for_update_status(&app_clone, &next);
+        });
+        Some(committed.token)
+    }
+
+    /// Claim the single check slot. A manual check waits for an in-flight
+    /// check to finish so its own result is never swallowed; a background
+    /// trigger gives up (`None`) because the in-flight check already answers
+    /// it.
+    async fn acquire_check_slot(&self, manual: bool) -> Option<MutexGuard<'_, ()>> {
+        if manual {
+            Some(self.check_lock.lock().await)
+        } else {
+            self.check_lock.try_lock().ok()
+        }
+    }
 }
 
 impl UpdateCheckHandle {
@@ -359,6 +706,7 @@ impl UpdateCheckHandle {
                 client,
                 state_token: AtomicU64::new(0),
                 last_manual_terminal: AtomicBool::new(false),
+                check_lock: Mutex::new(()),
                 url,
             }),
         }
@@ -382,206 +730,65 @@ impl UpdateCheckHandle {
 
     /// Run an update check. `force = true` bypasses the freshness cache and
     /// flags the in-flight `Checking` variant as manual (which the tray
-    /// uses to decide whether to surface transient feedback).
-    pub async fn check<R: Runtime>(&self, app: &AppHandle<R>, force: bool) {
+    /// uses to decide whether to surface transient feedback). The outcome
+    /// drives the background scheduler's retry; manual callers ignore it.
+    pub async fn check<R: Runtime>(&self, app: &AppHandle<R>, force: bool) -> CheckOutcome {
         if !ENABLED {
-            return;
+            return CheckOutcome::Settled;
         }
+        let Some(_slot) = self.inner.acquire_check_slot(force).await else {
+            log::debug!("update_check: background trigger dropped, a check is in flight");
+            return CheckOutcome::Settled;
+        };
 
         let cache = read_cache(app);
         let current_version = app.package_info().version.to_string();
 
-        // Freshness short-circuit for background triggers.
-        if !force && cache_is_fresh(&cache) {
-            self.emit_from_cache(app, &cache, &current_version).await;
-            return;
-        }
-
-        // Enter Checking, broadcast.
-        self.set_status(app, UpdateStatus::Checking { manual: force })
-            .await;
-
-        // Network path.
-        let result = fetch_latest_release(&self.inner.client, &self.inner.url).await;
-        let now = now_rfc3339();
-        let mut new_cache = UpdateCacheV2 {
-            last_checked_at: now.clone(),
-            latest_tag: cache.latest_tag.clone(),
-            latest_url: cache.latest_url.clone(),
-        };
-
-        let next = match result {
-            Err(kind) => UpdateStatus::Error { error: kind, checked_at: now },
-            Ok(release) => {
-                let prerelease = release.prerelease.unwrap_or(false);
-                let draft = release.draft.unwrap_or(false);
-                let tag = release.tag_name.clone();
-                let stable_tag = match (prerelease || draft, tag) {
-                    (true, _) | (_, None) => None,
-                    (false, Some(t)) => Some(t),
-                };
-                match stable_tag {
-                    None => {
-                        // Stable-only filter: refresh timestamp, leave cached tag.
-                        self.up_to_date_or_available_from_cache(&new_cache, &current_version)
-                    }
-                    Some(tag_str) => {
-                        let url = release
-                            .html_url
-                            .unwrap_or_else(|| default_release_url(&tag_str));
-                        match is_newer_than(&tag_str, &current_version) {
-                            Ok(true) => {
-                                new_cache.latest_tag = Some(tag_str.clone());
-                                new_cache.latest_url = Some(url.clone());
-                                UpdateStatus::Available {
-                                    tag: tag_str,
-                                    url,
-                                    checked_at: now,
-                                }
-                            }
-                            Ok(false) => {
-                                new_cache.latest_tag = Some(tag_str);
-                                new_cache.latest_url = Some(url);
-                                UpdateStatus::UpToDate { checked_at: now }
-                            }
-                            Err(kind) => UpdateStatus::Error { error: kind, checked_at: now },
-                        }
-                    }
-                }
-            }
-        };
-
-        write_cache(app, &new_cache);
-        self.set_status(app, next.clone()).await;
-
-        // Manual auto-revert: schedule a soft transition back to a non-
-        // transient state ~5s later, but only for `UpToDate`/`Error`.
-        // `Available` is sticky.
-        if force && matches!(next, UpdateStatus::UpToDate { .. } | UpdateStatus::Error { .. })
-        {
-            self.spawn_manual_revert(app.clone(), next.clone());
-        }
-    }
-
-    /// Compute the appropriate state when we have only the cache (freshness
-    /// hit OR a non-stable response). If a cached `latest_tag` is newer than
-    /// the running version, surface as `Available`; otherwise `UpToDate`.
-    fn up_to_date_or_available_from_cache(
-        &self,
-        cache: &UpdateCacheV2,
-        current_version: &str,
-    ) -> UpdateStatus {
-        let now = cache.last_checked_at.clone();
-        if let (Some(tag), Some(url)) = (&cache.latest_tag, &cache.latest_url) {
-            if is_newer_than(tag, current_version).unwrap_or(false) {
-                return UpdateStatus::Available {
-                    tag: tag.clone(),
-                    url: url.clone(),
-                    checked_at: now,
-                };
+        match plan_check(
+            &cache,
+            force,
+            self.last_manual_terminal(),
+            &current_version,
+            Utc::now(),
+        ) {
+            CheckPlan::Fetch => {}
+            CheckPlan::Skip => return CheckOutcome::Settled,
+            CheckPlan::Serve(status) => {
+                self.inner.set_status(app, status, None).await;
+                return CheckOutcome::Settled;
             }
         }
-        UpdateStatus::UpToDate { checked_at: now }
-    }
 
-    /// Background freshness-hit path: emit a state derived from cache without
-    /// the `Checking` flicker. This keeps the tray header in sync after launch
-    /// even when no network call fires.
-    async fn emit_from_cache<R: Runtime>(
-        &self,
-        app: &AppHandle<R>,
-        cache: &UpdateCacheV2,
-        current_version: &str,
-    ) {
-        let next = self.up_to_date_or_available_from_cache(cache, current_version);
-        self.set_status(app, next).await;
-    }
-
-    /// Persist `new` into the state, bump the token, emit on the event bus,
-    /// and ask the tray to rebuild on the main thread.
-    async fn set_status<R: Runtime>(&self, app: &AppHandle<R>, new: UpdateStatus) {
-        // Two related-but-distinct manual-terminal flags:
-        //
-        //   - `tray_manual_terminal`: drives the tray's transient
-        //     "Up to date" / "Couldn't reach GitHub" disabled feedback. Only
-        //     covers `UpToDate` / `Error`; `Available` is intentionally
-        //     excluded (the tray's contextual "Update available: vX.Y.Z →"
-        //     sub-item already surfaces it).
-        //
-        //   - `manual_result_event`: drives the frontend's `<UpdateResultDialog>`.
-        //     Covers all three terminals (`UpToDate` / `Available` / `Error`)
-        //     when transitioning out of `Checking { manual: true }`. Background
-        //     terminals (T1 / T3) are silent — only the existing banner +
-        //     tray sub-item surface them.
-        let (tray_manual_terminal, manual_result_event) = {
-            let guard = self.inner.state.read().await;
-            (
-                tray_manual_terminal_transition(&guard, &new),
-                manual_result_event_transition(&guard, &new),
-            )
-        };
-        {
-            let mut guard = self.inner.state.write().await;
-            *guard = new.clone();
-        }
         self.inner
-            .last_manual_terminal
-            .store(tray_manual_terminal, Ordering::Release);
-        self.inner.state_token.fetch_add(1, Ordering::AcqRel);
-        let _ = app.emit(UPDATE_STATUS_EVENT, &new);
-        if manual_result_event {
-            let _ = app.emit(UPDATE_MANUAL_RESULT_EVENT, &new);
+            .set_status(app, UpdateStatus::Checking { manual: force }, None)
+            .await;
+        let result = fetch_latest_release(&self.inner.client, &self.inner.url).await;
+        let outcome = resolve_fetch(result, &cache, &current_version, &now_rfc3339(), force);
+        let check_outcome = match &outcome.cache {
+            Some(new_cache) => {
+                write_cache(app, new_cache);
+                CheckOutcome::Settled
+            }
+            None => CheckOutcome::FetchFailed,
+        };
+        let revert = needs_manual_revert(force, &outcome.status);
+        let token = self.inner.set_status(app, outcome.status, None).await;
+        if let (true, Some(token)) = (revert, token) {
+            self.spawn_manual_revert(app.clone(), token);
         }
-        let app_clone = app.clone();
-        let new_clone = new.clone();
-        let _ = app.run_on_main_thread(move || {
-            crate::tray::rebuild_for_update_status(&app_clone, &new_clone);
-        });
+        check_outcome
     }
 
-    /// Schedule a one-shot revert task. The token captured here is the value
-    /// AFTER the manual terminal state was written; if the token has moved on
-    /// by the time the timer fires, a newer state is in effect and we no-op.
-    fn spawn_manual_revert<R: Runtime>(&self, app: AppHandle<R>, terminal: UpdateStatus) {
-        let token_at_schedule = self.inner.state_token.load(Ordering::Acquire);
+    /// After [`MANUAL_REVERT_AFTER`], move the manual terminal committed as
+    /// `token` to its [`resting_state`]. No-op if any other transition has
+    /// been committed in the meantime.
+    fn spawn_manual_revert<R: Runtime>(&self, app: AppHandle<R>, token: u64) {
         let inner = self.inner.clone();
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(MANUAL_REVERT_AFTER).await;
-            if inner.state_token.load(Ordering::Acquire) != token_at_schedule {
-                // A newer transition happened — leave it alone.
-                return;
-            }
-            // Decide where to revert to: prior cached `Available` if known,
-            // else `Idle`. We only revert from the manual terminal.
             let current_version = app.package_info().version.to_string();
-            let cache = read_cache(&app);
-            let revert = match (&terminal, cache.latest_tag.as_deref(), cache.latest_url.as_deref())
-            {
-                (UpdateStatus::UpToDate { .. }, Some(tag), Some(url))
-                    if is_newer_than(tag, &current_version).unwrap_or(false) =>
-                {
-                    UpdateStatus::Available {
-                        tag: tag.to_string(),
-                        url: url.to_string(),
-                        checked_at: cache.last_checked_at.clone(),
-                    }
-                }
-                _ => UpdateStatus::Idle,
-            };
-            // Re-fetch the handle from managed state to call set_status (we
-            // can't call self method from here without lifetime gymnastics).
-            // Inline the work instead.
-            {
-                let mut guard = inner.state.write().await;
-                *guard = revert.clone();
-            }
-            inner.state_token.fetch_add(1, Ordering::AcqRel);
-            let _ = app.emit(UPDATE_STATUS_EVENT, &revert);
-            let app_clone = app.clone();
-            let revert_clone = revert.clone();
-            let _ = app.run_on_main_thread(move || {
-                crate::tray::rebuild_for_update_status(&app_clone, &revert_clone);
-            });
+            let target = resting_state(&read_cache(&app), &current_version);
+            inner.set_status(&app, target, Some(token)).await;
         });
     }
 }
@@ -667,20 +874,24 @@ pub fn register<R: Runtime>(app: &AppHandle<R>) {
         return;
     }
 
-    // T1: launch grace. Sleep on tokio, then run a non-forced check.
+    // T1 (launch), T3 (wake) and the periodic trigger all run through one
+    // scheduler task; the wake observer only feeds it notifications.
+    let (wake_tx, wake_rx) = mpsc::unbounded_channel();
     {
-        let app_clone = app.clone();
-        tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(LAUNCH_GRACE).await;
-            let handle = app_clone.state::<UpdateCheckHandle>();
-            handle.check(&app_clone, false).await;
-        });
+        let app = app.clone();
+        tauri::async_runtime::spawn(run_background_triggers(TRIGGER_TIMING, wake_rx, move || {
+            let app = app.clone();
+            async move {
+                let handle = app.state::<UpdateCheckHandle>();
+                handle.check(&app, false).await
+            }
+        }));
     }
 
     // T3: NSWorkspace wake observer (macOS only).
     #[cfg(target_os = "macos")]
     {
-        match wake::register_wake_observer(app.clone()) {
+        match wake::register_wake_observer(wake_tx) {
             Ok(observer) => {
                 app.manage(observer);
             }
@@ -689,6 +900,8 @@ pub fn register<R: Runtime>(app: &AppHandle<R>) {
             }
         }
     }
+    #[cfg(not(target_os = "macos"))]
+    drop(wake_tx);
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -697,14 +910,13 @@ pub fn register<R: Runtime>(app: &AppHandle<R>) {
 
 #[cfg(target_os = "macos")]
 mod wake {
-    use super::UpdateCheckHandle;
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
     use objc2::{define_class, msg_send, AllocAnyThread};
     use objc2_app_kit::NSWorkspace;
     use objc2_foundation::{NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol};
     use std::sync::Mutex;
-    use tauri::{AppHandle, Manager, Runtime};
+    use tokio::sync::mpsc::UnboundedSender;
 
     /// Boxed handler invoked from the wake selector. We type-erase over the
     /// Tauri runtime so the Objective-C class doesn't need to be generic
@@ -713,7 +925,7 @@ mod wake {
 
     /// Single global handler slot. AppKit dispatches the wake notification
     /// on the main thread; the selector reads this slot and fires the
-    /// closure (which itself hops to tokio).
+    /// closure (which only hands the wake to the scheduler task).
     static HANDLER: Mutex<Option<WakeHandler>> = Mutex::new(None);
 
     define_class!(
@@ -750,8 +962,8 @@ mod wake {
         _center: Retained<NSNotificationCenter>,
     }
 
-    pub fn register_wake_observer<R: Runtime>(
-        app: AppHandle<R>,
+    pub fn register_wake_observer(
+        wakes: UnboundedSender<()>,
     ) -> Result<WakeObserverHandle, String> {
         let workspace = NSWorkspace::sharedWorkspace();
         let center = workspace.notificationCenter();
@@ -772,14 +984,10 @@ mod wake {
             );
         }
 
-        // Install the wake handler. We hop to tokio so the actual update
-        // check runs off the main / AppKit dispatch thread.
+        // Install the wake handler. It only notifies the scheduler, which
+        // delays and coalesces the actual check off the AppKit thread.
         let handler: WakeHandler = Box::new(move || {
-            let app_inner = app.clone();
-            tauri::async_runtime::spawn(async move {
-                let handle = app_inner.state::<UpdateCheckHandle>();
-                handle.check(&app_inner, false).await;
-            });
+            let _ = wakes.send(());
         });
         if let Ok(mut slot) = HANDLER.lock() {
             *slot = Some(handler);
@@ -858,271 +1066,615 @@ mod tests {
 
     // ────────── freshness check ──────────
 
+    fn t0() -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339("2026-04-02T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc)
+    }
+
+    fn cache_checked(ago: chrono::Duration) -> UpdateCacheV2 {
+        UpdateCacheV2 {
+            last_checked_at: (t0() - ago).to_rfc3339(),
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn cache_is_fresh_returns_false_when_empty() {
-        assert!(!cache_is_fresh(&UpdateCacheV2::default()));
+        assert!(!cache_is_fresh(&UpdateCacheV2::default(), t0()));
     }
 
     #[test]
     fn cache_is_fresh_returns_true_within_ttl() {
-        let now = Utc::now() - chrono::Duration::hours(1);
-        let cache = UpdateCacheV2 {
-            last_checked_at: now.to_rfc3339(),
-            ..Default::default()
-        };
-        assert!(cache_is_fresh(&cache));
+        assert!(cache_is_fresh(&cache_checked(chrono::Duration::hours(1)), t0()));
     }
 
     #[test]
     fn cache_is_fresh_returns_false_after_ttl() {
-        let then = Utc::now() - chrono::Duration::hours(25);
-        let cache = UpdateCacheV2 {
-            last_checked_at: then.to_rfc3339(),
-            ..Default::default()
-        };
-        assert!(!cache_is_fresh(&cache));
+        assert!(!cache_is_fresh(&cache_checked(chrono::Duration::hours(25)), t0()));
     }
 
-    // ────────── Stable-only filter + cache advancement ──────────
-    //
-    // These exercise the pure decision logic that lives inside
-    // `UpdateCheckHandle::check`'s match arms. We replicate the same
-    // decision in the test rather than spinning up a Tauri MockRuntime,
-    // because the decision is itself a pure function of (release, cache,
-    // current_version). If the production code drifts from the asserted
-    // shape, the wider test sweep (`pnpm tauri dev` smoke test) catches it.
+    #[test]
+    fn cache_is_fresh_returns_false_for_future_timestamp() {
+        assert!(!cache_is_fresh(&cache_checked(chrono::Duration::hours(-1)), t0()));
+    }
 
-    fn next_state_for(
-        release: &GitHubRelease,
-        cache: &UpdateCacheV2,
-        current_version: &str,
-        now: &str,
-    ) -> (UpdateStatus, UpdateCacheV2) {
-        let mut new_cache = UpdateCacheV2 {
-            last_checked_at: now.to_string(),
-            latest_tag: cache.latest_tag.clone(),
-            latest_url: cache.latest_url.clone(),
-        };
-        let prerelease = release.prerelease.unwrap_or(false);
-        let draft = release.draft.unwrap_or(false);
-        let tag = release.tag_name.clone();
-        if prerelease || draft || tag.is_none() {
-            // Do NOT advance latest_tag/latest_url. State derives from cache.
-            let next = if let (Some(t), Some(u)) =
-                (&new_cache.latest_tag, &new_cache.latest_url)
-            {
-                if is_newer_than(t, current_version).unwrap_or(false) {
-                    UpdateStatus::Available {
-                        tag: t.clone(),
-                        url: u.clone(),
-                        checked_at: now.to_string(),
-                    }
-                } else {
-                    UpdateStatus::UpToDate {
-                        checked_at: now.to_string(),
-                    }
-                }
-            } else {
-                UpdateStatus::UpToDate {
-                    checked_at: now.to_string(),
-                }
-            };
-            return (next, new_cache);
-        }
-        let tag_str = tag.unwrap();
-        let url = release
-            .html_url
-            .clone()
-            .unwrap_or_else(|| default_release_url(&tag_str));
-        match is_newer_than(&tag_str, current_version) {
-            Ok(true) => {
-                new_cache.latest_tag = Some(tag_str.clone());
-                new_cache.latest_url = Some(url.clone());
-                (
-                    UpdateStatus::Available {
-                        tag: tag_str,
-                        url,
-                        checked_at: now.to_string(),
-                    },
-                    new_cache,
-                )
-            }
-            Ok(false) => {
-                new_cache.latest_tag = Some(tag_str);
-                new_cache.latest_url = Some(url);
-                (
-                    UpdateStatus::UpToDate {
-                        checked_at: now.to_string(),
-                    },
-                    new_cache,
-                )
-            }
-            Err(e) => (
-                UpdateStatus::Error {
-                    error: e,
-                    checked_at: now.to_string(),
-                },
-                new_cache,
-            ),
+    // ────────── plan_check (freshness gate, T1/T3/periodic vs T5) ──────────
+
+    const CURRENT: &str = "1.3.0";
+
+    fn cache_with_tag(tag: &str, ago: chrono::Duration) -> UpdateCacheV2 {
+        UpdateCacheV2 {
+            latest_tag: Some(tag.into()),
+            latest_url: Some(format!("https://example/{tag}")),
+            ..cache_checked(ago)
         }
     }
 
     #[test]
-    fn next_state_for_newer_stable_tag_yields_available() {
-        let release = GitHubRelease {
-            tag_name: Some("v1.4.0".into()),
-            html_url: Some("https://example/v1.4.0".into()),
-            prerelease: Some(false),
-            draft: Some(false),
-        };
-        let (state, cache) = next_state_for(
-            &release,
-            &UpdateCacheV2::default(),
-            "1.3.0",
-            "2026-04-01T00:00:00Z",
+    fn plan_serves_fresh_cache_to_background_trigger() {
+        let cache = cache_with_tag("v1.3.0", chrono::Duration::hours(1));
+        assert_eq!(
+            plan_check(&cache, false, false, CURRENT, t0()),
+            CheckPlan::Serve(UpdateStatus::UpToDate {
+                checked_at: cache.last_checked_at.clone()
+            })
         );
-        assert!(matches!(state, UpdateStatus::Available { .. }));
+    }
+
+    #[test]
+    fn plan_serves_cached_newer_release_as_available() {
+        let cache = cache_with_tag("v1.4.0", chrono::Duration::hours(1));
+        assert!(matches!(
+            plan_check(&cache, false, false, CURRENT, t0()),
+            CheckPlan::Serve(UpdateStatus::Available { tag, .. }) if tag == "v1.4.0"
+        ));
+    }
+
+    #[test]
+    fn plan_fetches_when_forced_even_if_fresh() {
+        let cache = cache_with_tag("v1.3.0", chrono::Duration::hours(1));
+        assert_eq!(plan_check(&cache, true, false, CURRENT, t0()), CheckPlan::Fetch);
+        assert_eq!(plan_check(&cache, true, true, CURRENT, t0()), CheckPlan::Fetch);
+    }
+
+    #[test]
+    fn plan_fetches_when_cache_stale_or_missing() {
+        let stale = cache_with_tag("v1.3.0", chrono::Duration::hours(48));
+        assert_eq!(plan_check(&stale, false, false, CURRENT, t0()), CheckPlan::Fetch);
+        assert_eq!(
+            plan_check(&UpdateCacheV2::default(), false, false, CURRENT, t0()),
+            CheckPlan::Fetch
+        );
+    }
+
+    #[test]
+    fn plan_leaves_manual_feedback_alone_when_cache_fresh() {
+        let cache = cache_with_tag("v1.3.0", chrono::Duration::hours(1));
+        assert_eq!(plan_check(&cache, false, true, CURRENT, t0()), CheckPlan::Skip);
+    }
+
+    #[test]
+    fn failed_background_check_is_retried_by_next_trigger() {
+        // Wake with Wi-Fi still down: the fetch fails. The cache must stay as
+        // it was, so the next background trigger goes to the network rather
+        // than serving the old data as fresh.
+        let stale = cache_with_tag("v1.3.0", chrono::Duration::hours(30));
+        let outcome = resolve_fetch(
+            Err(ErrorKind::Network),
+            &stale,
+            CURRENT,
+            &t0().to_rfc3339(),
+            false,
+        );
+        assert_eq!(outcome.cache, None, "a failed fetch must not touch the cache");
+        let cache_after = outcome.cache.unwrap_or(stale);
+        let one_minute_later = t0() + chrono::Duration::minutes(1);
+        assert_eq!(
+            plan_check(&cache_after, false, false, CURRENT, one_minute_later),
+            CheckPlan::Fetch
+        );
+    }
+
+    // ────────── resolve_fetch (network result → state + cache) ──────────
+
+    const NOW: &str = "2026-04-01T00:00:00Z";
+
+    fn release(tag: Option<&str>, prerelease: bool, draft: bool) -> GitHubRelease {
+        GitHubRelease {
+            tag_name: tag.map(Into::into),
+            html_url: tag.map(|t| format!("https://example/{t}")),
+            prerelease: Some(prerelease),
+            draft: Some(draft),
+        }
+    }
+
+    fn prior_cache() -> UpdateCacheV2 {
+        UpdateCacheV2 {
+            last_checked_at: "2026-03-01T00:00:00Z".into(),
+            latest_tag: Some("v1.3.0".into()),
+            latest_url: Some("https://example/v1.3.0".into()),
+        }
+    }
+
+    #[test]
+    fn newer_stable_tag_yields_available_and_caches_it() {
+        let outcome = resolve_fetch(
+            Ok(release(Some("v1.4.0"), false, false)),
+            &UpdateCacheV2::default(),
+            CURRENT,
+            NOW,
+            false,
+        );
+        assert_eq!(
+            outcome.status,
+            UpdateStatus::Available {
+                tag: "v1.4.0".into(),
+                url: "https://example/v1.4.0".into(),
+                checked_at: NOW.into(),
+            }
+        );
+        let cache = outcome.cache.expect("success writes the cache");
+        assert_eq!(cache.last_checked_at, NOW);
         assert_eq!(cache.latest_tag.as_deref(), Some("v1.4.0"));
+        assert_eq!(cache.latest_url.as_deref(), Some("https://example/v1.4.0"));
     }
 
     #[test]
-    fn next_state_for_equal_or_older_stable_tag_yields_up_to_date() {
-        let release = GitHubRelease {
-            tag_name: Some("v1.3.0".into()),
-            html_url: Some("https://example/v1.3.0".into()),
-            prerelease: Some(false),
-            draft: Some(false),
-        };
-        let (state, cache) = next_state_for(
-            &release,
+    fn equal_stable_tag_yields_up_to_date_and_caches_it() {
+        let outcome = resolve_fetch(
+            Ok(release(Some("v1.3.0"), false, false)),
             &UpdateCacheV2::default(),
-            "1.3.0",
-            "2026-04-01T00:00:00Z",
+            CURRENT,
+            NOW,
+            false,
         );
-        assert!(matches!(state, UpdateStatus::UpToDate { .. }));
-        // The cached latest_tag still advances (we observed it), but state
-        // reads as UpToDate because it's not newer.
+        assert_eq!(outcome.status, UpdateStatus::UpToDate { checked_at: NOW.into() });
+        let cache = outcome.cache.expect("success writes the cache");
         assert_eq!(cache.latest_tag.as_deref(), Some("v1.3.0"));
     }
 
     #[test]
-    fn next_state_for_prerelease_does_not_advance_cache_tag() {
-        // Cache has a prior stable tag; the prerelease response must not
-        // overwrite it.
-        let cache = UpdateCacheV2 {
-            last_checked_at: "2026-03-01T00:00:00Z".into(),
-            latest_tag: Some("v1.3.0".into()),
-            latest_url: Some("https://example/v1.3.0".into()),
-        };
-        let release = GitHubRelease {
-            tag_name: Some("v1.5.0-beta.1".into()),
-            html_url: Some("https://example/v1.5.0-beta.1".into()),
-            prerelease: Some(true),
-            draft: Some(false),
-        };
-        let (state, new_cache) = next_state_for(
-            &release,
-            &cache,
-            "1.3.0",
-            "2026-04-01T00:00:00Z",
-        );
-        // last_checked_at advances (prevents rapid retry); latest_tag does NOT.
-        assert_eq!(new_cache.last_checked_at, "2026-04-01T00:00:00Z");
-        assert_eq!(new_cache.latest_tag.as_deref(), Some("v1.3.0"));
-        // State reflects cache: 1.3.0 == current 1.3.0 → UpToDate.
-        assert!(matches!(state, UpdateStatus::UpToDate { .. }));
-    }
-
-    #[test]
-    fn next_state_for_draft_does_not_advance_cache_tag() {
-        let cache = UpdateCacheV2 {
-            last_checked_at: "2026-03-01T00:00:00Z".into(),
-            latest_tag: None,
-            latest_url: None,
-        };
-        let release = GitHubRelease {
-            tag_name: Some("v1.4.0".into()),
-            html_url: Some("https://example/v1.4.0".into()),
-            prerelease: Some(false),
-            draft: Some(true),
-        };
-        let (state, new_cache) = next_state_for(
-            &release,
-            &cache,
-            "1.3.0",
-            "2026-04-01T00:00:00Z",
-        );
-        assert!(new_cache.latest_tag.is_none(), "draft must not seed cache");
-        assert!(matches!(state, UpdateStatus::UpToDate { .. }), "draft → UpToDate");
-    }
-
-    #[test]
-    fn next_state_for_unparseable_tag_yields_error_parse() {
-        let release = GitHubRelease {
-            tag_name: Some("latest".into()),
-            html_url: None,
-            prerelease: Some(false),
-            draft: Some(false),
-        };
-        let (state, _) = next_state_for(
-            &release,
-            &UpdateCacheV2::default(),
-            "1.3.0",
-            "2026-04-01T00:00:00Z",
-        );
+    fn missing_html_url_falls_back_to_release_page() {
+        let mut r = release(Some("v1.4.0"), false, false);
+        r.html_url = None;
+        let outcome = resolve_fetch(Ok(r), &UpdateCacheV2::default(), CURRENT, NOW, false);
         assert!(matches!(
-            state,
-            UpdateStatus::Error {
-                error: ErrorKind::Parse,
-                ..
-            }
+            outcome.status,
+            UpdateStatus::Available { url, .. } if url == default_release_url("v1.4.0")
         ));
     }
 
-    // ────────── Freshness short-circuit (T1/T3 vs T5) ──────────
+    #[test]
+    fn prerelease_refreshes_timestamp_but_not_tag() {
+        let outcome = resolve_fetch(
+            Ok(release(Some("v1.5.0-beta.1"), true, false)),
+            &prior_cache(),
+            CURRENT,
+            NOW,
+            false,
+        );
+        let cache = outcome.cache.expect("a successful fetch refreshes the cache");
+        assert_eq!(cache.last_checked_at, NOW);
+        assert_eq!(cache.latest_tag.as_deref(), Some("v1.3.0"));
+        // State reflects the cache: v1.3.0 == current → UpToDate.
+        assert_eq!(outcome.status, UpdateStatus::UpToDate { checked_at: NOW.into() });
+    }
+
+    #[test]
+    fn draft_and_tagless_releases_do_not_seed_cache_tag() {
+        for r in [release(Some("v1.4.0"), false, true), release(None, false, false)] {
+            let outcome = resolve_fetch(Ok(r), &UpdateCacheV2::default(), CURRENT, NOW, false);
+            let cache = outcome.cache.expect("a successful fetch refreshes the cache");
+            assert!(cache.latest_tag.is_none());
+            assert_eq!(outcome.status, UpdateStatus::UpToDate { checked_at: NOW.into() });
+        }
+    }
+
+    #[test]
+    fn non_stable_response_keeps_cached_newer_release_available() {
+        let cache = UpdateCacheV2 {
+            latest_tag: Some("v1.4.0".into()),
+            latest_url: Some("https://example/v1.4.0".into()),
+            ..prior_cache()
+        };
+        let outcome = resolve_fetch(
+            Ok(release(Some("v1.5.0-rc.1"), true, false)),
+            &cache,
+            CURRENT,
+            NOW,
+            true,
+        );
+        assert!(matches!(
+            outcome.status,
+            UpdateStatus::Available { tag, checked_at, .. } if tag == "v1.4.0" && checked_at == NOW
+        ));
+    }
+
+    #[test]
+    fn unparseable_tag_is_a_parse_error_and_leaves_cache() {
+        let outcome = resolve_fetch(
+            Ok(release(Some("latest"), false, false)),
+            &prior_cache(),
+            CURRENT,
+            NOW,
+            true,
+        );
+        assert_eq!(
+            outcome.status,
+            UpdateStatus::Error { error: ErrorKind::Parse, checked_at: NOW.into() }
+        );
+        assert_eq!(outcome.cache, None);
+    }
+
+    #[test]
+    fn fetch_failure_leaves_cache_and_reports_error() {
+        for manual in [false, true] {
+            for kind in [ErrorKind::Network, ErrorKind::RateLimited, ErrorKind::Parse] {
+                let outcome = resolve_fetch(Err(kind), &prior_cache(), CURRENT, NOW, manual);
+                assert_eq!(outcome.cache, None);
+                assert_eq!(
+                    outcome.status,
+                    UpdateStatus::Error { error: kind, checked_at: NOW.into() }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn background_failure_keeps_cached_newer_release_visible() {
+        let cache = UpdateCacheV2 {
+            latest_tag: Some("v1.4.0".into()),
+            latest_url: Some("https://example/v1.4.0".into()),
+            ..prior_cache()
+        };
+        let background = resolve_fetch(Err(ErrorKind::Network), &cache, CURRENT, NOW, false);
+        assert_eq!(
+            background.status,
+            UpdateStatus::Available {
+                tag: "v1.4.0".into(),
+                url: "https://example/v1.4.0".into(),
+                checked_at: cache.last_checked_at.clone(),
+            }
+        );
+        assert_eq!(background.cache, None);
+
+        // A manual check reports the failure; its revert restores Available.
+        let manual = resolve_fetch(Err(ErrorKind::Network), &cache, CURRENT, NOW, true);
+        assert!(matches!(manual.status, UpdateStatus::Error { error: ErrorKind::Network, .. }));
+    }
+
+    // ────────── manual auto-revert ──────────
+
+    #[test]
+    fn only_manual_up_to_date_and_error_revert() {
+        assert!(needs_manual_revert(true, &UpdateStatus::UpToDate { checked_at: NOW.into() }));
+        assert!(needs_manual_revert(
+            true,
+            &UpdateStatus::Error { error: ErrorKind::Network, checked_at: NOW.into() }
+        ));
+        assert!(!needs_manual_revert(
+            true,
+            &UpdateStatus::Available {
+                tag: "v1.4.0".into(),
+                url: "u".into(),
+                checked_at: NOW.into()
+            }
+        ));
+        assert!(!needs_manual_revert(false, &UpdateStatus::UpToDate { checked_at: NOW.into() }));
+    }
+
+    #[test]
+    fn resting_state_is_cached_newer_release_else_idle() {
+        let newer = UpdateCacheV2 {
+            latest_tag: Some("v1.4.0".into()),
+            latest_url: Some("https://example/v1.4.0".into()),
+            ..prior_cache()
+        };
+        assert_eq!(
+            resting_state(&newer, CURRENT),
+            UpdateStatus::Available {
+                tag: "v1.4.0".into(),
+                url: "https://example/v1.4.0".into(),
+                checked_at: newer.last_checked_at.clone(),
+            }
+        );
+        assert_eq!(resting_state(&prior_cache(), CURRENT), UpdateStatus::Idle);
+        assert_eq!(resting_state(&UpdateCacheV2::default(), CURRENT), UpdateStatus::Idle);
+        let garbage = UpdateCacheV2 {
+            latest_tag: Some("nightly".into()),
+            ..newer
+        };
+        assert_eq!(resting_state(&garbage, CURRENT), UpdateStatus::Idle);
+    }
+
+    // ────────── HandleInner::commit (state + token + flag, atomically) ──────────
+
+    fn test_handle() -> UpdateCheckHandle {
+        UpdateCheckHandle::build("http://127.0.0.1:9/unused".into())
+    }
+
+    #[tokio::test]
+    async fn commit_sets_and_clears_manual_feedback() {
+        let handle = test_handle();
+        let inner = &handle.inner;
+        let mut state = inner.state.write().await;
+
+        let checking = inner
+            .commit(&mut state, UpdateStatus::Checking { manual: true }, None)
+            .unwrap();
+        assert!(!checking.manual_result_event);
+
+        let terminal = inner
+            .commit(&mut state, UpdateStatus::UpToDate { checked_at: NOW.into() }, None)
+            .unwrap();
+        assert!(terminal.manual_result_event);
+        assert_eq!(terminal.token, checking.token + 1);
+        assert!(handle.last_manual_terminal());
+
+        let reverted = inner
+            .commit(&mut state, UpdateStatus::Idle, Some(terminal.token))
+            .expect("revert with the current token commits");
+        assert!(!reverted.manual_result_event);
+        assert!(!handle.last_manual_terminal());
+        assert_eq!(*state, UpdateStatus::Idle);
+    }
+
+    #[tokio::test]
+    async fn commit_rejects_stale_revert() {
+        let handle = test_handle();
+        let inner = &handle.inner;
+        let mut state = inner.state.write().await;
+
+        inner.commit(&mut state, UpdateStatus::Checking { manual: true }, None);
+        let terminal = inner
+            .commit(&mut state, UpdateStatus::UpToDate { checked_at: NOW.into() }, None)
+            .unwrap();
+        // A new check starts before the revert timer fires.
+        inner.commit(&mut state, UpdateStatus::Checking { manual: true }, None);
+
+        assert_eq!(inner.commit(&mut state, UpdateStatus::Idle, Some(terminal.token)), None);
+        assert_eq!(*state, UpdateStatus::Checking { manual: true });
+    }
+
+    // ────────── check slot (in-flight guard) ──────────
+
+    #[tokio::test]
+    async fn background_trigger_is_dropped_while_a_check_is_in_flight() {
+        let handle = test_handle();
+        let inner = &handle.inner;
+        let held = inner.acquire_check_slot(false).await.expect("slot free");
+        assert!(inner.acquire_check_slot(false).await.is_none());
+        drop(held);
+        assert!(inner.acquire_check_slot(false).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn manual_check_waits_for_in_flight_check() {
+        let handle = test_handle();
+        let inner = handle.inner.clone();
+        let held = inner.acquire_check_slot(false).await.expect("slot free");
+
+        let waiter = {
+            let inner = inner.clone();
+            tokio::spawn(async move {
+                let _slot = inner.acquire_check_slot(true).await;
+            })
+        };
+        tokio::task::yield_now().await;
+        assert!(!waiter.is_finished(), "manual check must wait, not skip");
+
+        drop(held);
+        tokio::time::timeout(Duration::from_secs(5), waiter)
+            .await
+            .expect("manual check proceeds once the slot frees")
+            .unwrap();
+    }
+
+    // ────────── background trigger scheduler ──────────
     //
-    // These cover Task 8.5: background triggers honour the 24h cache;
-    // manual checks (`force = true`) bypass it. The freshness check itself
-    // is `cache_is_fresh`; the "force" path lives in `check()` and is
-    // covered by reading the same boolean differently. Asserting both
-    // branches against `cache_is_fresh` keeps the test a pure unit.
+    // Real timers with short durations. Assertions only bound how *early*
+    // something may happen (tokio timers never fire early) and wait
+    // generously for it to happen at all, so a loaded machine that
+    // oversleeps cannot fail them.
 
-    #[test]
-    fn freshness_gate_skips_network_for_background_when_within_ttl() {
-        let recent = Utc::now() - chrono::Duration::hours(1);
-        let cache = UpdateCacheV2 {
-            last_checked_at: recent.to_rfc3339(),
-            ..Default::default()
+    use std::sync::Mutex as StdMutex;
+    use tokio::time::Instant;
+
+    const LONG: Duration = Duration::from_secs(3600);
+
+    struct SchedulerHarness {
+        runs: Arc<StdMutex<Vec<Instant>>>,
+        wakes: Option<mpsc::UnboundedSender<()>>,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl SchedulerHarness {
+        fn start(timing: TriggerTiming) -> Self {
+            Self::start_scripted(timing, Vec::new())
+        }
+
+        /// Run `i` reports `outcomes[i]`; runs past the script settle.
+        fn start_scripted(timing: TriggerTiming, outcomes: Vec<CheckOutcome>) -> Self {
+            let runs = Arc::new(StdMutex::new(Vec::new()));
+            let (tx, rx) = mpsc::unbounded_channel();
+            let task = {
+                let runs = runs.clone();
+                tokio::spawn(run_background_triggers(timing, rx, move || {
+                    let mut runs = runs.lock().unwrap();
+                    let outcome = outcomes.get(runs.len()).copied().unwrap_or(CheckOutcome::Settled);
+                    runs.push(Instant::now());
+                    async move { outcome }
+                }))
+            };
+            Self { runs, wakes: Some(tx), task }
+        }
+
+        fn wake(&self) {
+            self.wakes.as_ref().unwrap().send(()).unwrap();
+        }
+
+        fn runs(&self) -> Vec<Instant> {
+            self.runs.lock().unwrap().clone()
+        }
+
+        async fn wait_for_runs(&self, n: usize) -> Vec<Instant> {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let runs = self.runs();
+                if runs.len() >= n {
+                    return runs;
+                }
+                assert!(Instant::now() < deadline, "only {} of {n} checks ran", runs.len());
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+    }
+
+    impl Drop for SchedulerHarness {
+        fn drop(&mut self) {
+            self.task.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn launch_check_runs_after_grace_then_periodically() {
+        let timing = TriggerTiming {
+            launch_grace: Duration::from_millis(30),
+            wake_delay: LONG,
+            periodic: Duration::from_millis(40),
+            retry_initial: LONG,
         };
-        // Background trigger reads `!force && cache_is_fresh(&cache)` →
-        // skip network. Force=false, fresh=true → skip.
-        let force = false;
-        let should_skip_network = !force && cache_is_fresh(&cache);
-        assert!(should_skip_network);
+        let start = Instant::now();
+        let h = SchedulerHarness::start(timing);
+        let runs = h.wait_for_runs(3).await;
+        assert!(runs[0] - start >= timing.launch_grace);
+        assert!(runs[1] - runs[0] >= timing.periodic);
+        assert!(runs[2] - runs[1] >= timing.periodic);
+    }
+
+    #[tokio::test]
+    async fn wake_runs_check_after_wake_delay() {
+        let timing = TriggerTiming {
+            launch_grace: LONG,
+            wake_delay: Duration::from_millis(50),
+            periodic: LONG,
+            retry_initial: LONG,
+        };
+        let h = SchedulerHarness::start(timing);
+        let woke_at = Instant::now();
+        h.wake();
+        let runs = h.wait_for_runs(1).await;
+        assert!(runs[0] - woke_at >= timing.wake_delay, "check ran before the wake delay");
+    }
+
+    #[tokio::test]
+    async fn burst_of_wakes_runs_one_check() {
+        let timing = TriggerTiming {
+            launch_grace: LONG,
+            wake_delay: Duration::from_millis(20),
+            periodic: LONG,
+            retry_initial: LONG,
+        };
+        let h = SchedulerHarness::start(timing);
+        for _ in 0..5 {
+            h.wake();
+        }
+        h.wait_for_runs(1).await;
+        tokio::time::sleep(timing.wake_delay * 5).await;
+        assert_eq!(h.runs().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn periodic_trigger_survives_closed_wake_channel() {
+        let timing = TriggerTiming {
+            launch_grace: Duration::from_millis(10),
+            wake_delay: LONG,
+            periodic: Duration::from_millis(10),
+            retry_initial: LONG,
+        };
+        let mut h = SchedulerHarness::start(timing);
+        h.wakes = None;
+        h.wait_for_runs(3).await;
     }
 
     #[test]
-    fn freshness_gate_does_not_skip_when_force_true() {
-        let recent = Utc::now() - chrono::Duration::hours(1);
-        let cache = UpdateCacheV2 {
-            last_checked_at: recent.to_rfc3339(),
-            ..Default::default()
+    fn retry_delay_doubles_up_to_periodic() {
+        let timing = TriggerTiming {
+            launch_grace: LONG,
+            wake_delay: LONG,
+            periodic: Duration::from_secs(60),
+            retry_initial: Duration::from_secs(10),
         };
-        let force = true;
-        let should_skip_network = !force && cache_is_fresh(&cache);
-        assert!(!should_skip_network, "force=true must bypass freshness");
+        let mut delays = Vec::new();
+        let mut previous = None;
+        for _ in 0..5 {
+            let delay = next_retry_delay(previous, &timing);
+            delays.push(delay.as_secs());
+            previous = Some(delay);
+        }
+        assert_eq!(delays, [10, 20, 40, 60, 60]);
+
+        let production = next_retry_delay(None, &TRIGGER_TIMING);
+        assert!(production < TRIGGER_TIMING.periodic);
+    }
+
+    #[tokio::test]
+    async fn failed_check_is_retried_with_backoff_then_goes_periodic() {
+        let timing = TriggerTiming {
+            launch_grace: Duration::from_millis(10),
+            wake_delay: LONG,
+            periodic: LONG,
+            retry_initial: Duration::from_millis(30),
+        };
+        let h = SchedulerHarness::start_scripted(
+            timing,
+            vec![CheckOutcome::FetchFailed, CheckOutcome::FetchFailed],
+        );
+        // With the periodic interval at an hour, these runs can only come
+        // from the retry backoff.
+        let runs = h.wait_for_runs(3).await;
+        assert!(runs[1] - runs[0] >= timing.retry_initial);
+        assert!(runs[2] - runs[1] >= timing.retry_initial * 2, "backoff doubles");
+
+        // The third run settles: back to the (hour-long) periodic interval.
+        tokio::time::sleep(timing.retry_initial * 8).await;
+        assert_eq!(h.runs().len(), 3);
+    }
+
+    fn backoff_timing() -> TriggerTiming {
+        TriggerTiming {
+            launch_grace: LONG,
+            wake_delay: Duration::from_secs(5),
+            periodic: Duration::from_secs(60),
+            retry_initial: Duration::from_secs(10),
+        }
     }
 
     #[test]
-    fn freshness_gate_does_not_skip_when_cache_stale() {
-        let stale = Utc::now() - chrono::Duration::hours(48);
-        let cache = UpdateCacheV2 {
-            last_checked_at: stale.to_rfc3339(),
-            ..Default::default()
-        };
-        let force = false;
-        let should_skip_network = !force && cache_is_fresh(&cache);
-        assert!(!should_skip_network, "stale cache must trigger network");
+    fn schedule_backs_off_on_failure_and_settles_to_periodic() {
+        use CheckOutcome::{FetchFailed, Settled};
+        let mut schedule = Schedule::new(backoff_timing());
+        let delays: Vec<u64> = [FetchFailed, FetchFailed, Settled, FetchFailed]
+            .into_iter()
+            .map(|o| schedule.after_check(o).as_secs())
+            .collect();
+        // A success resets the backoff, so the next failure starts over.
+        assert_eq!(delays, [10, 20, 60, 10]);
+    }
+
+    #[test]
+    fn schedule_wake_resets_backoff() {
+        let mut schedule = Schedule::new(backoff_timing());
+        for _ in 0..3 {
+            schedule.after_check(CheckOutcome::FetchFailed);
+        }
+        assert_eq!(schedule.after_wake(), Duration::from_secs(5));
+        assert_eq!(
+            schedule.after_check(CheckOutcome::FetchFailed),
+            Duration::from_secs(10),
+            "first failure after a wake retries at the initial delay"
+        );
     }
 
     // ────────── Manual-terminal transition predicates ──────────
@@ -1196,7 +1748,7 @@ mod tests {
 
     #[test]
     fn manual_result_event_silent_when_prev_is_not_checking() {
-        // The freshness short-circuit path (`emit_from_cache`) writes a
+        // The freshness short-circuit path (`CheckPlan::Serve`) writes a
         // terminal directly without going through `Checking`. That is by
         // definition a background trigger and MUST NOT emit.
         assert!(!manual_result_event_transition(
