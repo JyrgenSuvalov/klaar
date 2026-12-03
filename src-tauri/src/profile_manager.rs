@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use crate::dsp::param_table::{self, Param};
+use crate::dsp::params::FilterType;
 use std::path::PathBuf;
 use uuid::Uuid;
 
@@ -38,37 +39,12 @@ impl Default for NoiseGateParams {
     }
 }
 
-/// Serialisable filter type for profile JSON.
-///
-/// Uses camelCase string representation in JSON (e.g. `"highPass"`, `"lowShelf"`).
-/// Unknown values — from hand-edited profiles or future format changes — fall
-/// through to `Unknown`, which maps to `FilterType::Bell` when loaded.
-///
-/// Note: `BandPass` is intentionally excluded — it is an internal filter type
-/// used by the de-esser sidechain and is never stored in user profiles.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub enum FilterTypeSerde {
-    #[default]
-    Bell,
-    HighPass,
-    LowPass,
-    HighShelf,
-    LowShelf,
-    /// 48 dB/oct high-pass (8th-order Butterworth).
-    HighPass48,
-    /// 48 dB/oct low-pass (8th-order Butterworth).
-    LowPass48,
-    /// Catch-all for forward-compatibility: any unrecognised string becomes Bell on load.
-    #[serde(other)]
-    Unknown,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct EqBandData {
     pub enabled: bool,
-    pub filter_type: FilterTypeSerde,
+    #[serde(deserialize_with = "FilterType::deserialize_or_bell")]
+    pub filter_type: FilterType,
     pub frequency: f32,
     pub gain: f32,
     pub q: f32,
@@ -79,7 +55,7 @@ impl Default for EqBandData {
     fn default() -> Self {
         Self {
             enabled: true,
-            filter_type: FilterTypeSerde::Bell,
+            filter_type: FilterType::Bell,
             frequency: param_table::EQ_FREQUENCY.default,
             gain: param_table::EQ_GAIN.default,
             q: param_table::EQ_Q.default,
@@ -716,21 +692,18 @@ mod tests {
         assert_eq!(profile.compressor, CompressorParams::default());
     }
 
+    /// A hand-edited or newer profile naming a filter type this build
+    /// doesn't offer still loads, with that band as a bell. That includes
+    /// the de-esser's internal band-pass.
     #[test]
-    fn unknown_filter_type_deserializes_to_unknown_variant() {
-        // A hand-edited profile with an unrecognised filterType should not fail
-        // to parse — it should produce FilterTypeSerde::Unknown which set_all_params
-        // maps to FilterType::Bell.
-        let json = r#"{
-            "enabled": true,
-            "filterType": "bandStop",
-            "frequency": 1000.0,
-            "gain": 0.0,
-            "q": 1.0
-        }"#;
-
-        let band: EqBandData = serde_json::from_str(json).unwrap();
-        assert_eq!(band.filter_type, FilterTypeSerde::Unknown);
+    fn unknown_filter_type_loads_as_bell() {
+        for name in ["bandStop", "bandPass", "unknown", "HighPass", ""] {
+            let json = format!(r#"{{ "enabled": true, "filterType": "{name}", "frequency": 1000.0, "gain": 0.0, "q": 1.0 }}"#);
+            let band: EqBandData = serde_json::from_str(&json).unwrap();
+            assert_eq!(band.filter_type, FilterType::Bell, "{name}");
+        }
+        // A filter type that isn't a string at all is still a corrupt file.
+        assert!(serde_json::from_str::<EqBandData>(r#"{ "filterType": 3 }"#).is_err());
     }
 
     /// A v1 profile JSON containing the obsolete `reduction` field
@@ -877,11 +850,11 @@ mod tests {
         assert_eq!(p.eq.bands.len(), 8);
         assert_eq!(
             p.eq.bands[0],
-            EqBandData { enabled: true, filter_type: FilterTypeSerde::HighPass48, frequency: 90.0, gain: 0.0, q: 0.707 }
+            EqBandData { enabled: true, filter_type: FilterType::HighPass48, frequency: 90.0, gain: 0.0, q: 0.707 }
         );
         assert_eq!(
             p.eq.bands[1],
-            EqBandData { enabled: false, filter_type: FilterTypeSerde::LowShelf, frequency: 200.0, gain: -3.0, q: 1.0 }
+            EqBandData { enabled: false, filter_type: FilterType::LowShelf, frequency: 200.0, gain: -3.0, q: 1.0 }
         );
         assert_eq!(
             p.de_esser,
@@ -943,13 +916,127 @@ mod tests {
         assert_eq!(s.limiter, LimiterParams { ceiling: -1.0, release: 50.0, bypassed: false });
     }
 
+    /// The profile names of every filter type a band can hold.
     #[test]
-    fn known_filter_types_round_trip_through_json() {
-        let band = EqBandData { filter_type: FilterTypeSerde::HighShelf, frequency: 8000.0, ..Default::default() };
-        let json = serde_json::to_string(&band).unwrap();
-        assert!(json.contains("\"highShelf\""));
+    fn filter_type_names_in_profiles() {
+        use FilterType::*;
+        let names = [
+            (Bell, "bell"),
+            (HighPass, "highPass"),
+            (LowPass, "lowPass"),
+            (HighShelf, "highShelf"),
+            (LowShelf, "lowShelf"),
+            (HighPass48, "highPass48"),
+            (LowPass48, "lowPass48"),
+        ];
+        for (filter_type, name) in names {
+            let band = EqBandData { filter_type, ..Default::default() };
+            let json = serde_json::to_value(&band).unwrap();
+            assert_eq!(json["filterType"], name);
+            let restored: EqBandData = serde_json::from_value(json).unwrap();
+            assert_eq!(restored.filter_type, filter_type);
+        }
+        assert!(serde_json::to_string(&BandPass).is_err(), "internal type has no profile name");
+    }
 
-        let restored: EqBandData = serde_json::from_str(&json).unwrap();
-        assert_eq!(restored.filter_type, FilterTypeSerde::HighShelf);
+    /// A profile file as the app writes it reads back and writes out
+    /// byte-for-byte the same.
+    #[test]
+    fn profile_file_round_trips_byte_for_byte() {
+        let (mgr, dir) = temp_manager();
+        let path = dir.path().join("profiles").join("bytes.json");
+        let json = r#"{
+  "id": "bytes",
+  "name": "Voice",
+  "version": 2,
+  "createdAt": "2026-01-01T00:00:00+00:00",
+  "updatedAt": "2026-01-02T00:00:00+00:00",
+  "noiseGate": {
+    "threshold": -45.0,
+    "attack": 2.0,
+    "release": 150.0,
+    "range": -30.0,
+    "bypassed": false
+  },
+  "eq": {
+    "bands": [
+      {
+        "enabled": true,
+        "filterType": "highPass48",
+        "frequency": 90.0,
+        "gain": 0.0,
+        "q": 0.707
+      },
+      {
+        "enabled": false,
+        "filterType": "lowShelf",
+        "frequency": 200.0,
+        "gain": -3.0,
+        "q": 1.0
+      },
+      {
+        "enabled": true,
+        "filterType": "bell",
+        "frequency": 1000.0,
+        "gain": 2.5,
+        "q": 1.4
+      },
+      {
+        "enabled": true,
+        "filterType": "highShelf",
+        "frequency": 5000.0,
+        "gain": 1.5,
+        "q": 1.0
+      },
+      {
+        "enabled": true,
+        "filterType": "highPass",
+        "frequency": 60.0,
+        "gain": 0.0,
+        "q": 0.707
+      },
+      {
+        "enabled": true,
+        "filterType": "lowPass",
+        "frequency": 16000.0,
+        "gain": 0.0,
+        "q": 0.707
+      },
+      {
+        "enabled": true,
+        "filterType": "lowPass48",
+        "frequency": 18000.0,
+        "gain": 0.0,
+        "q": 0.707
+      }
+    ],
+    "bypassed": true
+  },
+  "deEsser": {
+    "frequency": 7000.0,
+    "threshold": -25.0,
+    "ratio": 5.0,
+    "attackMs": 0.5,
+    "releaseMs": 80.0,
+    "bypassed": false
+  },
+  "compressor": {
+    "threshold": -20.0,
+    "ratio": 3.0,
+    "attack": 8.0,
+    "release": 120.0,
+    "makeupGain": 4.0,
+    "bypassed": false
+  },
+  "limiter": {
+    "ceiling": -1.5,
+    "release": 40.0,
+    "bypassed": false
+  }
+}"#;
+        fs::write(&path, json).unwrap();
+        let profile = mgr.load("bytes").unwrap();
+        mgr.write_profile(&profile).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), json);
     }
 }
