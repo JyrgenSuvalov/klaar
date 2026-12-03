@@ -9,6 +9,7 @@ import {
   SelectTrigger,
 } from "@/components/ui/select";
 import type { EqBand, FilterType } from "@/store/dspStore";
+import { eqKnobRange } from "@/lib/dspParams";
 import { a11y } from "@/i18n/a11yStrings";
 
 // Filter type catalogue. The `label` is shown in the dropdown rows next to
@@ -120,10 +121,7 @@ export function EqBandControls({ index, band, onChange, eqBypassed }: Props) {
         <Knob
           label="Freq"
           value={band.frequency}
-          min={20}
-          max={20000}
-          defaultValue={1000}
-          unit="Hz"
+          {...eqKnobRange("frequency", index)}
           size={36}
           scale="log"
           onChange={(v) => onChange({ frequency: Math.round(v) })}
@@ -132,10 +130,7 @@ export function EqBandControls({ index, band, onChange, eqBypassed }: Props) {
         <Knob
           label="Gain"
           value={band.gain}
-          min={-24}
-          max={24}
-          defaultValue={0}
-          unit="dB"
+          {...eqKnobRange("gain", index)}
           size={36}
           decimals={2}
           onChange={(v) => onChange({ gain: parseFloat(v.toFixed(2)) })}
@@ -144,9 +139,7 @@ export function EqBandControls({ index, band, onChange, eqBypassed }: Props) {
         <Knob
           label="Q"
           value={band.q}
-          min={0.1}
-          max={18}
-          defaultValue={1.0}
+          {...eqKnobRange("q", index)}
           size={36}
           decimals={2}
           onChange={(v) => onChange({ q: parseFloat(v.toFixed(2)) })}
