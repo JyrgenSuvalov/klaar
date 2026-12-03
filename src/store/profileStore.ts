@@ -28,6 +28,32 @@ function parseEngineErrorFromWarning(warning: string): EngineError {
   return null;
 }
 
+/** Prefix of the restore warning that carries an engine-start failure. */
+const ENGINE_START_FAILED = "Failed to start audio engine: ";
+
+/**
+ * The engine error a restore result should surface, given the error already
+ * shown (e.g. `driver_missing` from the device load that precedes restore).
+ * A failed start wins; otherwise a saved mic that is not connected yet shows
+ * as disconnected — unless another error is already showing — and the
+ * devices-changed auto-reconnect clears it once the mic appears.
+ */
+function restoreEngineError(result: RestoreSessionResult, current: EngineError): EngineError {
+  const engineWarning = result.warnings.find((w) => w.startsWith(ENGINE_START_FAILED));
+  if (engineWarning) {
+    return (
+      parseEngineErrorFromWarning(engineWarning) ?? {
+        type: "generic",
+        message: engineWarning,
+      }
+    );
+  }
+  if (result.inputDeviceMissing && !current) {
+    return { type: "device_disconnected" };
+  }
+  return current;
+}
+
 // ── Types (match Rust serialisation) ─────────────────────────────────────
 
 export interface ProfileSummary {
@@ -92,9 +118,14 @@ export interface AppSettings {
 }
 
 export interface RestoreSessionResult {
+  /** Settings as they stand after the restore. */
   settings: AppSettings;
   loadedProfileParams: AllDspParams | null;
   warnings: string[];
+  /** Whether the engine is running when restore returns. */
+  engineStarted: boolean;
+  /** The saved input device is set but not currently connected. */
+  inputDeviceMissing: boolean;
 }
 
 // ── Store shape ──────────────────────────────────────────────────────────
@@ -292,28 +323,14 @@ export const useProfileStore = create<ProfileStore>((set, get) => ({
       // The output device is hard-wired to the Klaar driver — the backend
       // resolves it at engine start; no persisted output UID is read here.
       const { inputDeviceId, processingEnabled } = result.settings;
-      if (inputDeviceId) {
-        useEngineStore.setState({ selectedInputUid: inputDeviceId });
-      }
-      useEngineStore.setState({ processingEnabled });
-      // Mark as streaming only when the mic was restored and the engine started
-      const engineWarning = result.warnings.find((w) =>
-        w.includes("Failed to start audio engine"),
-      );
-      const engineFailed = engineWarning !== undefined;
-      if (inputDeviceId && !engineFailed) {
-        useEngineStore.setState({ isStreaming: true });
-      }
-      // Route the engine-failure warning through the same EngineError parser
-      // that the set_input_device command uses, so the banner (including the
-      // persistent mic-permission variant with its Privacy Settings button)
-      // surfaces on a fresh launch that can't start the engine.
-      if (engineWarning) {
-        const parsed = parseEngineErrorFromWarning(engineWarning);
-        if (parsed) {
-          useEngineStore.setState({ engineError: parsed, isStreaming: false });
-        }
-      }
+      useEngineStore.setState({
+        selectedInputUid: inputDeviceId,
+        processingEnabled,
+        isStreaming: result.engineStarted,
+      });
+      useEngineStore.setState({
+        engineError: restoreEngineError(result, useEngineStore.getState().engineError),
+      });
 
       // If a profile was loaded, sync its params to the DSP store
       if (result.loadedProfileParams) {

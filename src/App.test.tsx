@@ -19,9 +19,19 @@ vi.mock("@tauri-apps/api/core", () => ({
         return Promise.resolve([]);
       case "restore_session":
         return Promise.resolve({
-          settings: { activeProfileId: null, autoLaunch: false },
-          profile: null,
+          settings: {
+            inputDeviceId: null,
+            outputDeviceId: null,
+            activeProfileId: null,
+            autoLaunch: false,
+            processingEnabled: true,
+            sampleRate: 48000,
+            bufferSize: 256,
+          },
+          loadedProfileParams: null,
           warnings: [],
+          engineStarted: false,
+          inputDeviceMissing: false,
         });
       default:
         return Promise.resolve(undefined);

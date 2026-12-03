@@ -446,6 +446,15 @@ export const useEngineStore = create<EngineState & EngineActions>((set, get) => 
     } catch (err) {
       const error = parseEngineError(err);
       set({ engineError: error, isStreaming: false });
+      // The backend keeps a validated selection even when the engine then
+      // fails to start, and rejects an unknown device without saving it.
+      // Mirror whatever it kept so a later reconnect retries the same mic.
+      try {
+        const settings = await invoke<{ inputDeviceId: string | null }>("get_settings");
+        set({ selectedInputUid: settings.inputDeviceId });
+      } catch (settingsErr) {
+        console.warn("[Klaar] get_settings after failed selection:", settingsErr);
+      }
     }
   },
 
@@ -553,37 +562,34 @@ export const useEngineStore = create<EngineState & EngineActions>((set, get) => 
 
   initEventListeners: async () => {
     // Listen for device disconnection events from the Rust backend
+    // The backend has already stopped the engine when it emits this.
     const unlisten = await listen<void>("audio://device-disconnected", () => {
-      // Wrap async work in void so the synchronous callback signature is satisfied.
-      void (async () => {
-        // Explicitly stop the engine — the backend cannot safely call stop() from
-        // the monitor callback without risking deadlock, so the frontend does it.
-        await invoke("stop_engine").catch(() => {}); // best-effort; ignore if already stopped
-        // Reset smoothing + clip state
-        for (const key of METER_KEYS) {
-          _smoothed[key] = SILENCE_METERS[key];
-          _peakValue[key] = SILENCE_METERS[key];
-          _peakHold[key] = 0;
-        }
-        _clipInput.active = false;
-        _clipInput.lastClearedAt = -Infinity;
-        _clipOutput.active = false;
-        _clipOutput.lastClearedAt = -Infinity;
-        set({
-          isStreaming: false,
-          meters: { ...SILENCE_METERS },
-          smoothedMeters: { ...SILENCE_METERS },
-          peakMeters: { ...SILENCE_METERS },
-          engineError: { type: "device_disconnected" },
-        });
-      })();
+      // Reset smoothing + clip state
+      for (const key of METER_KEYS) {
+        _smoothed[key] = SILENCE_METERS[key];
+        _peakValue[key] = SILENCE_METERS[key];
+        _peakHold[key] = 0;
+      }
+      _clipInput.active = false;
+      _clipInput.lastClearedAt = -Infinity;
+      _clipOutput.active = false;
+      _clipOutput.lastClearedAt = -Infinity;
+      set({
+        isStreaming: false,
+        meters: { ...SILENCE_METERS },
+        smoothedMeters: { ...SILENCE_METERS },
+        peakMeters: { ...SILENCE_METERS },
+        engineError: { type: "device_disconnected" },
+      });
     });
     // Listen for system-wide device list changes (device plugged/unplugged).
     //
-    // Auto-reconnect policy: when the driver reappears (e.g. after
-    // install_driver completes or the user re-enables it in Audio MIDI Setup)
-    // and we have a previously-selected mic but no live stream, start the
-    // engine automatically so the user doesn't have to click Reconnect.
+    // Auto-reconnect policy: when we have a previously-selected mic but no
+    // live stream, and both the driver and that mic are present (the driver
+    // was just installed, the mic was plugged back in or enumerated late
+    // after a login autostart, or a sample-rate change stopped the engine),
+    // start the engine automatically so the user doesn't have to click
+    // Reconnect.
     const unlistenDevicesChanged = await listen<void>("audio://devices-changed", () => {
       // Note the prior error so QA can distinguish:
       //   - sample_rate_mismatch → user changed SR in AMS
@@ -597,9 +603,10 @@ export const useEngineStore = create<EngineState & EngineActions>((set, get) => 
       );
       void (async () => {
         await get().loadDevices();
-        const { selectedInputUid, isStreaming, engineError } = get();
+        const { selectedInputUid, isStreaming, engineError, inputDevices } = get();
         const driverPresent = engineError?.type !== "driver_missing";
-        if (selectedInputUid && !isStreaming && driverPresent) {
+        const inputPresent = inputDevices.some((d) => d.id === selectedInputUid);
+        if (selectedInputUid && !isStreaming && driverPresent && inputPresent) {
           console.debug(
             "[Klaar] Auto-reconnecting after devices-changed (priorError=%s)",
             priorErrorType
