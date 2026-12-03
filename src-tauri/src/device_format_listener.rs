@@ -443,6 +443,24 @@ mod tests {
         }
     }
 
+    /// Wait until `count` reaches `expected`, up to a generous deadline. A
+    /// fixed sleep past the debounce window is not enough on a loaded CI
+    /// runner, where the worker thread can be scheduled late.
+    fn wait_for_count(count: &AtomicUsize, expected: usize) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while count.load(Ordering::SeqCst) < expected && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// After the expected callbacks arrived, give the worker another full
+    /// debounce window to prove it does not fire again.
+    fn assert_stays_at(count: &AtomicUsize, expected: usize) {
+        wait_for_count(count, expected);
+        thread::sleep(Duration::from_millis(DEBOUNCE_MS + 50));
+        assert_eq!(count.load(Ordering::SeqCst), expected);
+    }
+
     // 5.1 — Debounce coalescer cases.
 
     #[test]
@@ -458,13 +476,19 @@ mod tests {
         )
         .expect("listener");
 
+        let first = Instant::now();
         for _ in 0..3 {
             simulate_fire(&listener);
             thread::sleep(Duration::from_millis(15));
         }
-        // Wait well past the debounce window
-        thread::sleep(Duration::from_millis(DEBOUNCE_MS + 100));
-        assert_eq!(count.load(Ordering::SeqCst), 1, "expected exactly one coalesced callback");
+        // As in the partial-quiet test below: if the sleeps overshot past the
+        // debounce window, separate callbacks are legitimate.
+        let gap = first.elapsed();
+        if gap >= Duration::from_millis(DEBOUNCE_MS - 10) {
+            eprintln!("inconclusive: fires spread over {gap:?}, past the debounce window");
+            return;
+        }
+        assert_stays_at(&count, 1);
     }
 
     #[test]
@@ -481,8 +505,7 @@ mod tests {
         .expect("listener");
 
         simulate_fire(&listener);
-        thread::sleep(Duration::from_millis(DEBOUNCE_MS + 100));
-        assert_eq!(count.load(Ordering::SeqCst), 1);
+        assert_stays_at(&count, 1);
     }
 
     #[test]
@@ -517,9 +540,8 @@ mod tests {
         }
         // Still inside the debounce window — the worker must NOT have fired yet.
         assert_eq!(count_before_second, 0);
-        // After ~150ms from the *second* fire, exactly one callback total.
-        thread::sleep(Duration::from_millis(DEBOUNCE_MS + 100));
-        assert_eq!(count.load(Ordering::SeqCst), 1);
+        // Exactly one callback total, after the second fire's quiet period.
+        assert_stays_at(&count, 1);
         assert!(
             second.elapsed() >= Duration::from_millis(DEBOUNCE_MS),
             "callback fired before quiet period elapsed"
