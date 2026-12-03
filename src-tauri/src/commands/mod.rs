@@ -446,62 +446,24 @@ pub(crate) async fn try_start_engine<R: Runtime>(
 
 /// Set a single DSP parameter value by effect name and parameter name.
 ///
-/// Effect names: noiseGate, eq (use set_eq_band for per-band), deEsser, compressor, limiter
-/// Returns `Err` if the effect or parameter name is unrecognised, or if the value
-/// falls outside the valid range for that parameter.
-/// Inner routing logic for `set_param` — extracted for testability.
-///
-/// IMPORTANT: All `param` name strings use camelCase, matching the TypeScript
-/// frontend exactly (e.g. "makeupGain", not "makeup_gain"). Any caller using
-/// snake_case will receive an "Unknown … param" error. This is intentional —
-/// the camelCase contract is the IPC boundary definition.
+/// Effect and parameter names are the camelCase IPC names in
+/// `dsp::param_table` (e.g. `compressor` / `makeupGain`), matching the
+/// frontend's `DspState` keys; EQ bands go through `set_eq_band`. Returns
+/// `Err` for an unknown name or a value outside the parameter's range
+/// (NaN included), leaving the parameter unchanged.
 pub(crate) fn route_param(p: &DspParams, effect: &str, param: &str, v: f32) -> Result<(), String> {
-    /// Return `Err` if `v` is outside `[min, max]`.
-    fn range(effect: &str, param: &str, v: f32, min: f32, max: f32) -> Result<(), String> {
-        if v < min || v > max {
-            Err(format!(
-                "{effect}.{param} value {v} out of range (expected {min}..={max})"
-            ))
-        } else {
-            Ok(())
-        }
-    }
+    use crate::dsp::param_table::{self, Param};
 
-    match effect {
-        "noiseGate" => match param {
-            "threshold" => { range("noiseGate", "threshold", v, -80.0, 0.0)?;    DspParams::set_f32(&p.gate_threshold, v); }
-            "attack"    => { range("noiseGate", "attack",    v,   0.1, 100.0)?;  DspParams::set_f32(&p.gate_attack,    v); }
-            "release"   => { range("noiseGate", "release",   v,   1.0, 1000.0)?; DspParams::set_f32(&p.gate_release,   v); }
-            "range"     => { range("noiseGate", "range",     v, -80.0, 0.0)?;    DspParams::set_f32(&p.gate_range,     v); }
-            _ => return Err(format!("Unknown noiseGate param: {param}")),
-        },
-        "deEsser" => match param {
-            "frequency" => { range("deEsser", "frequency", v, 2000.0, 12000.0)?; DspParams::set_f32(&p.deesser_frequency,  v); }
-            "threshold" => { range("deEsser", "threshold", v,  -40.0,     0.0)?; DspParams::set_f32(&p.deesser_threshold,  v); }
-            "ratio"     => { range("deEsser", "ratio",     v,    1.0,    10.0)?; DspParams::set_f32(&p.deesser_ratio,      v); }
-            "attack"    => { range("deEsser", "attack",    v,    0.1,    10.0)?; DspParams::set_f32(&p.deesser_attack_ms,  v); }
-            "release"   => { range("deEsser", "release",   v,   10.0,   500.0)?; DspParams::set_f32(&p.deesser_release_ms, v); }
-            // The legacy `reduction` parameter was replaced by `ratio` in change
-            // `improve-deesser-tweaking`. Reject explicitly so a stale frontend
-            // surface fails loudly instead of silently no-op'ing.
-            "reduction" => return Err("deEsser.reduction was replaced by 'ratio' in profile schema v2".to_string()),
-            _ => return Err(format!("Unknown deEsser param: {param}")),
-        },
-        "compressor" => match param {
-            "threshold"  => { range("compressor", "threshold",  v,  -60.0,    0.0)?; DspParams::set_f32(&p.comp_threshold, v); }
-            "ratio"      => { range("compressor", "ratio",      v,    1.0,   20.0)?; DspParams::set_f32(&p.comp_ratio,     v); }
-            "attack"     => { range("compressor", "attack",     v,    0.1,  100.0)?; DspParams::set_f32(&p.comp_attack,    v); }
-            "release"    => { range("compressor", "release",    v,    1.0, 1000.0)?; DspParams::set_f32(&p.comp_release,   v); }
-            "makeupGain" => { range("compressor", "makeupGain", v,    0.0,   30.0)?; DspParams::set_f32(&p.comp_makeup,    v); }
-            _ => return Err(format!("Unknown compressor param: {param}")),
-        },
-        "limiter" => match param {
-            "ceiling" => { range("limiter", "ceiling", v, -20.0,   0.0)?; DspParams::set_f32(&p.limiter_ceiling, v); }
-            "release" => { range("limiter", "release", v,   1.0, 500.0)?; DspParams::set_f32(&p.limiter_release, v); }
-            _ => return Err(format!("Unknown limiter param: {param}")),
-        },
-        _ => return Err(format!("Unknown effect: {effect}")),
-    }
+    let Some(id) = Param::find(effect, param) else {
+        // The de-esser's `reduction` was replaced by `ratio`; name the
+        // replacement so a stale caller fails loudly with a useful hint.
+        if effect == param_table::DE_ESSER && param == "reduction" {
+            return Err("deEsser.reduction was replaced by 'ratio' in profile schema v2".to_string());
+        }
+        return Err(format!("Unknown parameter: {effect}.{param}"));
+    };
+    let v = id.range().validate(&format!("{effect}.{param}"), v)?;
+    DspParams::set_f32(p.scalar(id), v);
     Ok(())
 }
 
@@ -614,6 +576,77 @@ mod tests {
         assert!(!h.stop_engine_if(None), "second stop is a no-op");
     }
 
+    #[test]
+    fn every_table_param_routes_and_is_range_checked() {
+        use crate::dsp::param_table::SCALAR_PARAMS;
+        let p = DspParams::new();
+        for d in &SCALAR_PARAMS {
+            let atomic = p.scalar(d.param);
+            for v in [d.range.min, d.range.max] {
+                route_param(&p, d.effect, d.key, v).unwrap();
+                assert_eq!(DspParams::get_f32(atomic), v, "{}.{}", d.effect, d.key);
+            }
+            for bad in [d.range.min - 1.0, d.range.max + 1.0, f32::NAN] {
+                assert!(route_param(&p, d.effect, d.key, bad).is_err(), "{}.{} = {bad}", d.effect, d.key);
+                assert_eq!(DspParams::get_f32(atomic), d.range.max, "a rejected value must not be written");
+            }
+        }
+    }
+
+    #[test]
+    fn unknown_names_and_legacy_reduction_are_rejected() {
+        let p = DspParams::new();
+        assert!(route_param(&p, "reverb", "mix", 0.5).unwrap_err().contains("reverb.mix"));
+        assert!(route_param(&p, "eq", "gain", 0.0).is_err(), "EQ goes through set_eq_band");
+        assert!(route_param(&p, "deEsser", "reduction", 6.0).unwrap_err().contains("ratio"));
+    }
+
+    fn band(filter_type: crate::profile_manager::FilterTypeSerde, frequency: f64, gain: f64, q: f64) -> EqBandUpdate {
+        EqBandUpdate { enabled: true, filter_type, frequency, gain, q }
+    }
+
+    #[test]
+    fn eq_band_update_writes_a_valid_band() {
+        use crate::dsp::params::FilterType;
+        use crate::profile_manager::FilterTypeSerde;
+        let p = DspParams::new();
+        let update = EqBandUpdate { enabled: false, ..band(FilterTypeSerde::LowShelf, 120.0, -6.0, 0.7) };
+        route_eq_band(&p, 7, &update).unwrap();
+        let b = &p.eq_bands[7];
+        assert!(!b.get_enabled());
+        assert_eq!(b.get_filter_type(), FilterType::LowShelf);
+        assert_eq!(b.get_frequency(), 120.0);
+        assert_eq!(b.get_gain(), -6.0);
+        assert_eq!(b.get_q(), 0.7);
+    }
+
+    #[test]
+    fn eq_band_update_rejects_invalid_input_without_writing() {
+        use crate::profile_manager::FilterTypeSerde;
+        let p = DspParams::new();
+        let before = p.get_all_params().eq;
+        let invalid = [
+            band(FilterTypeSerde::Bell, 1000.0, 30.0, 1.0),
+            band(FilterTypeSerde::Bell, 10.0, 0.0, 1.0),
+            band(FilterTypeSerde::Bell, 1000.0, 0.0, 0.0),
+            band(FilterTypeSerde::Bell, f64::NAN, 0.0, 1.0),
+            band(FilterTypeSerde::Unknown, 1000.0, 0.0, 1.0),
+        ];
+        for update in &invalid {
+            assert!(route_eq_band(&p, 0, update).is_err(), "{update:?}");
+        }
+        assert!(route_eq_band(&p, 8, &band(FilterTypeSerde::Bell, 1000.0, 0.0, 1.0)).is_err());
+        assert_eq!(p.get_all_params().eq, before);
+    }
+
+    #[test]
+    fn eq_band_update_reads_frontend_filter_type_names() {
+        use crate::profile_manager::FilterTypeSerde;
+        let json = r#"{"enabled":true,"filterType":"highPass48","frequency":80,"gain":0,"q":0.7}"#;
+        let update: EqBandUpdate = serde_json::from_str(json).unwrap();
+        assert_eq!(update.filter_type, FilterTypeSerde::HighPass48);
+    }
+
     /// Verify that snake_case "makeup_gain" is rejected — callers must use camelCase.
     #[test]
     fn set_param_makeup_gain_snake_case_returns_error() {
@@ -658,10 +691,33 @@ pub fn set_bypass(
 #[serde(rename_all = "camelCase")]
 pub struct EqBandUpdate {
     pub enabled: bool,
-    pub filter_type: String,
+    pub filter_type: crate::profile_manager::FilterTypeSerde,
     pub frequency: f64,
     pub gain: f64,
     pub q: f64,
+}
+
+/// Validate a band update against `param_table` and write it. Like
+/// `route_param`, an out-of-range value (or NaN) is rejected and the band is
+/// left untouched; nothing is written unless every field is valid.
+pub(crate) fn route_eq_band(p: &DspParams, band_index: usize, band: &EqBandUpdate) -> Result<(), String> {
+    use crate::dsp::param_table::{EQ_BAND_COUNT, EQ_FREQUENCY, EQ_GAIN, EQ_Q};
+
+    let Some(target) = p.eq_bands.get(band_index) else {
+        return Err(format!(
+            "Invalid band index {band_index}: must be 0–{}",
+            EQ_BAND_COUNT - 1
+        ));
+    };
+    let filter_type = band
+        .filter_type
+        .to_filter_type()
+        .ok_or_else(|| "Unknown filterType".to_string())?;
+    let frequency = EQ_FREQUENCY.validate("eq.frequency", band.frequency as f32)?;
+    let gain = EQ_GAIN.validate("eq.gain", band.gain as f32)?;
+    let q = EQ_Q.validate("eq.q", band.q as f32)?;
+    target.store(band.enabled, filter_type, frequency, gain, q);
+    Ok(())
 }
 
 /// Update all parameters for a single EQ band (index 0–7).
@@ -671,30 +727,7 @@ pub fn set_eq_band(
     band: EqBandUpdate,
     handle: State<'_, EngineHandle>,
 ) -> Result<(), String> {
-    if band_index > 7 {
-        return Err(format!("Invalid band index {band_index}: must be 0–7"));
-    }
-
-    let filter_type_val = match band.filter_type.as_str() {
-        "bell"       => crate::dsp::params::FilterType::Bell,
-        "highPass"   => crate::dsp::params::FilterType::HighPass,
-        "lowPass"    => crate::dsp::params::FilterType::LowPass,
-        "highShelf"  => crate::dsp::params::FilterType::HighShelf,
-        "lowShelf"   => crate::dsp::params::FilterType::LowShelf,
-        "highPass48" => crate::dsp::params::FilterType::HighPass48,
-        "lowPass48"  => crate::dsp::params::FilterType::LowPass48,
-        _ => return Err(format!("Unknown filterType: {}", band.filter_type)),
-    };
-
-    let b = &handle.dsp_params.eq_bands[band_index];
-    use std::sync::atomic::Ordering;
-    b.enabled.store(if band.enabled { 1.0f32 } else { 0.0f32 }.to_bits(), Ordering::Relaxed);
-    b.filter_type.store(filter_type_val.to_f32().to_bits(), Ordering::Relaxed);
-    b.frequency.store((band.frequency as f32).clamp(20.0, 20000.0).to_bits(), Ordering::Relaxed);
-    b.gain.store((band.gain as f32).clamp(-24.0, 24.0).to_bits(), Ordering::Relaxed);
-    b.q.store((band.q as f32).clamp(0.1, 18.0).to_bits(), Ordering::Relaxed);
-
-    Ok(())
+    route_eq_band(&handle.dsp_params, band_index, &band)
 }
 
 // ────────────────────────────────────────────────────────────────────────────

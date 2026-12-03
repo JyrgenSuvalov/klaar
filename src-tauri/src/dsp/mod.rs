@@ -13,6 +13,7 @@ pub mod deesser;
 pub mod limiter;
 pub mod mute;
 pub mod noise_gate;
+pub mod param_table;
 pub mod params;
 pub mod parametric_eq;
 pub mod spectrum;
