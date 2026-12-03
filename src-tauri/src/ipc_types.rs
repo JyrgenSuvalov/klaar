@@ -13,7 +13,9 @@ use ts_rs::{Config, TypeVisitor, TS};
 
 /// Every type here is written along with the types it refers to.
 fn visit_roots(v: &mut Collect) {
+    use crate::commands::driver::InstallError;
     use crate::commands::mute::MuteChangedPayload;
+    use crate::commands::system::{FrontendErrorPayload, OnboardingPersistedState, RebootError};
     use crate::commands::{EqBandUpdate, RestoreSessionResult, SpectrumData};
     use crate::device_manager::AudioDevice;
     use crate::engine_error::EngineError;
@@ -33,6 +35,10 @@ fn visit_roots(v: &mut Collect) {
     v.visit::<EngineError>();
     v.visit::<MuteChangedPayload>();
     v.visit::<UpdateStatus>();
+    v.visit::<OnboardingPersistedState>();
+    v.visit::<InstallError>();
+    v.visit::<RebootError>();
+    v.visit::<FrontendErrorPayload>();
 }
 
 /// Each type's file contents, keyed by file name.

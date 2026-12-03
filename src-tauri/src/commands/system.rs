@@ -21,10 +21,10 @@ use crate::engine_state::AudioEngineState;
 // request_reboot — the onboarding screens' reboot buttons
 // ────────────────────────────────────────────────────────────────────────────
 
-/// Structured error returned by `request_reboot`. Mirrors the shape of
-/// [`crate::commands::driver::InstallError`] so the frontend can `switch`
-/// on `kind` without parsing free-form strings.
+/// Why `request_reboot` failed, shaped like `InstallError` so the frontend
+/// can `switch` on `kind` without parsing free-form strings.
 #[derive(Debug, Serialize, thiserror::Error)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", content = "message")]
 pub enum RebootError {
     #[error("User cancelled the reboot prompt")]
@@ -182,17 +182,18 @@ pub async fn collect_coreaudio_diagnostics() -> Result<String, String> {
 // frontend can use the same IPC idiom (no `tauri-plugin-fs` dependency).
 // ────────────────────────────────────────────────────────────────────────────
 
-/// Persisted record of "user clicked Later in the RebootRequired dialog".
-/// Cleared automatically when `bootTimestamp` no longer matches the current
-/// `kern.boottime` (i.e., the user actually rebooted).
-///
-/// `value` is always `true` when present — the field is retained for forward
-/// compatibility (room to add `false`-with-reason states later) and to match
-/// the IPC contract enforced by the integration tests in this module.
+/// A driver install or update waiting for a reboot. The backend owns it:
+/// `mark_reboot_pending` writes it, and `get_reboot_pending` removes it once
+/// `bootTimestamp` no longer matches the current boot (the Mac rebooted).
+/// The backend writes `value: true`; a record with `false` counts as not
+/// pending.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct RebootPending {
     pub value: bool,
+    /// `kern.boottime` in seconds when the record was written.
     #[serde(rename = "bootTimestamp")]
+    #[cfg_attr(test, ts(type = "number"))]
     pub boot_timestamp: i64,
 }
 
@@ -201,13 +202,15 @@ pub struct RebootPending {
 /// `pendingPostInstallApps`, which fires the conferencing-apps screen exactly
 /// once after a fresh install + reboot cycle.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct OneShotFlag {
     pub value: bool,
 }
 
-/// Top-level shape of `onboarding-state.json`. New keys can be added without
-/// breaking older builds because every field is `#[serde(default)]`.
+/// The contents of `onboarding-state.json`. Every key is optional, so keys
+/// can be added without breaking older builds.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct OnboardingPersistedState {
     #[serde(
         default,
@@ -573,13 +576,18 @@ pub fn get_microphone_authorization_status() -> String {
 const FRONTEND_ERROR_MAX_FIELD_BYTES: usize = 4096;
 const FRONTEND_ERROR_TRUNCATION_SUFFIX: &str = "…[truncated]";
 
+/// A render error the frontend reports through `report_frontend_error`.
+/// Each string field is clamped to 4 KiB, with a `…[truncated]` suffix.
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct FrontendErrorPayload {
     pub component: String,
     pub message: String,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
     pub stack: Option<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional, type = "Record<string, unknown>"))]
     pub context: Option<serde_json::Value>,
 }
 

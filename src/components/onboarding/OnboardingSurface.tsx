@@ -11,7 +11,8 @@ import {
   setPendingPostInstallApps,
   setRebootPending,
 } from "@/store/onboardingPersistedStore";
-import type { InstallError, OnboardingScreen } from "./types";
+import type { InstallError } from "@/generated/ipc/InstallError";
+import type { OnboardingScreen } from "./types";
 
 interface Props {
   /**

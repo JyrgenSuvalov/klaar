@@ -117,7 +117,8 @@ when they are stale.
 - `dsp-params.json` — parameter ranges, defaults and resets from
   `src-tauri/src/dsp/param_table.rs`.
 - `ipc/*.ts` — TypeScript types for everything that crosses IPC (profiles,
-  settings, meters, engine errors, update status, …), generated with
+  settings, meters, engine and install errors, update status,
+  onboarding state, …), generated with
   [ts-rs](https://github.com/Aleph-Alpha/ts-rs) from the Rust types that
   derive `TS`. To add one, give it `#[cfg_attr(test, derive(ts_rs::TS))]`
   and list it in `src-tauri/src/ipc_types.rs`.

@@ -58,16 +58,13 @@ pub const KLAAR_DRIVER_PATH: &str = "/Library/Audio/Plug-Ins/HAL/Klaar.driver";
 // InstallError
 // ────────────────────────────────────────────────────────────────────────────
 
-/// Structured error returned by `install_driver`.
-///
-/// Serialised to JS as `{ kind: "UserCancelled" }` or `{ kind: "CopyFailed", message: "…" }`
-/// so the frontend can `switch` on `kind` without parsing strings.
-///
-/// Install never restarts `coreaudiod`: forcing a restart can spin it at
-/// full CPU when a malformed bundle is present in the HAL directory.
-/// Activation requires a system reboot, surfaced via the `reboot-required`
-/// onboarding screen.
+/// Why `install_driver` failed, as `{ kind, message? }` so the frontend can
+/// `switch` on `kind` without parsing strings. The driver only becomes
+/// active after a reboot, surfaced by the reboot-required screen.
+// Install never restarts `coreaudiod`: forcing a restart can spin it at
+// full CPU when a malformed bundle is present in the HAL directory.
 #[derive(Debug, Serialize, thiserror::Error)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", content = "message")]
 pub enum InstallError {
     #[error("User cancelled the admin prompt")]

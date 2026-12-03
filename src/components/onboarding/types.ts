@@ -1,12 +1,5 @@
-/**
- * Structured error returned by `install_driver`. Mirrors
- * `src-tauri/src/commands/driver.rs::InstallError`. The driver only becomes
- * an active device after a reboot — see `RebootRequiredDialog` and
- * `store/onboardingPersistedStore.ts`.
- */
-export type InstallError =
-  | { kind: "UserCancelled" }
-  | { kind: "CopyFailed"; message: string };
+import type { InstallError } from "@/generated/ipc/InstallError";
+import type { RebootError } from "@/generated/ipc/RebootError";
 
 /** Map whatever `install_driver` rejected with onto an `InstallError`. */
 export function normalizeInstallError(raw: unknown): InstallError {
@@ -25,14 +18,6 @@ export function normalizeInstallError(raw: unknown): InstallError {
   }
   return { kind: "CopyFailed", message: String(raw) };
 }
-
-/**
- * Structured error returned by `request_reboot`. Mirrors
- * `src-tauri/src/commands/system.rs::RebootError`.
- */
-export type RebootError =
-  | { kind: "UserCancelled" }
-  | { kind: "OsascriptFailed"; message: string };
 
 /** Map whatever `request_reboot` rejected with onto a `RebootError`. */
 export function normalizeRebootError(raw: unknown): RebootError {
