@@ -2,7 +2,7 @@
 import type { FilterType } from "./FilterType";
 
 /**
- * EQ band data from the frontend. `filter_type` deserialises strictly:
- * an unknown or internal name fails the call before anything is written.
+ * One EQ band as `set_eq_band` takes it. An unknown filter type fails the
+ * call before anything is written.
  */
 export type EqBandUpdate = { enabled: boolean, filterType: FilterType, frequency: number, gain: number, q: number, };

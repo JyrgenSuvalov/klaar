@@ -6,7 +6,7 @@
  */
 export type AudioDevice = { 
 /**
- * CoreAudio device UID (unique, stable across reboots). Serialised as `"id"`.
+ * CoreAudio device UID (unique, stable across reboots).
  */
 id: string, 
 /**
@@ -14,7 +14,7 @@ id: string,
  */
 name: string, 
 /**
- * Native sample rate in Hz. Serialised as `"sampleRate"`.
+ * Native sample rate in Hz.
  */
 sampleRate: number, 
 /**

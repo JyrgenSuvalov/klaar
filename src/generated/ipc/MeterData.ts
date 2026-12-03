@@ -21,7 +21,11 @@ gateReduction: number,
  */
 deEsserReduction: number, 
 /**
- * De-esser sidechain envelope peak in dBFS, range [-96, 0].
+ * De-esser sidechain envelope peak in dBFS, range [-96, 0], peak of the
+ * last block. Published every block, even while the de-esser is
+ * bypassed. The frontend smooths it like the input and output levels,
+ * and the de-esser panel draws it against a -60 dB floor, because
+ * speech reads between about -10 and -50 dBFS.
  */
 deEsserSidechainDb: number, 
 /**

@@ -5,6 +5,7 @@
  */
 export type SpectrumData = { 
 /**
- * 256 smoothed dB values, each in [DB_FLOOR, 0.0] (currently [-80.0, 0.0]).
+ * 256 smoothed dB values, each from the analyser floor (`DB_FLOOR`,
+ * -80 dB) to 0 dB.
  */
 bins: Array<number>, };

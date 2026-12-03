@@ -28,8 +28,8 @@ use crate::dsp::DspParams;
 /// Event name emitted on every mute state change. Payload: `{ muted: bool }`.
 pub const MUTE_CHANGED_EVENT: &str = "klaar://mute-changed";
 
-/// JSON payload for [`MUTE_CHANGED_EVENT`]. The `muted` field is the post-
-/// change boolean — `true` = silenced.
+/// Payload of the `klaar://mute-changed` event (`MUTE_CHANGED_EVENT`).
+/// `muted` is the state after the change; `true` means silenced.
 #[derive(Debug, Clone, Copy, serde::Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct MuteChangedPayload {

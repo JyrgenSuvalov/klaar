@@ -11,9 +11,11 @@ use std::sync::Mutex;
 // AppSettings data model
 // ────────────────────────────────────────────────────────────────────────────
 
-/// Unknown keys are ignored on load (serde's default), so a settings file
-/// carrying keys this build doesn't know still loads instead of falling
-/// back to defaults. Don't add `deny_unknown_fields`.
+/// The persisted app settings, as `get_settings` and `restore_session`
+/// return them.
+// Unknown keys are ignored on load (serde's default), so a settings file
+// carrying keys this build doesn't know still loads instead of falling
+// back to defaults. Don't add `deny_unknown_fields`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
@@ -26,15 +28,12 @@ pub struct AppSettings {
     pub auto_launch: bool,
     #[serde(default = "default_true")]
     pub processing_enabled: bool,
-    /// Migration counter for the LaunchAgent `ProgramArguments` we expect
-    /// our installed plist to carry. Compared against
-    /// `EXPECTED_LAUNCH_AGENT_ARGS_VERSION` (defined alongside the
-    /// autostart-plugin init in `lib.rs`) on startup; when it lags, we
-    /// re-register the LaunchAgent once and persist the new value.
-    ///
-    /// `0` (default for users who upgraded from a pre-migration build)
-    /// means "no marker — assume the plist needs to be rewritten if
-    /// auto-launch is currently enabled".
+    /// Version of the login-item (LaunchAgent) arguments last registered.
+    /// When auto-launch is on and this lags the version the app expects, the
+    /// backend re-registers the login item once at startup. `0` means no
+    /// marker: an upgrade from a build before this field existed.
+    // The expected version is `EXPECTED_LAUNCH_AGENT_ARGS_VERSION`, next to
+    // the autostart-plugin init in `lib.rs`.
     #[serde(default)]
     pub launch_agent_args_version: u32,
 }

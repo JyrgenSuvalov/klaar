@@ -176,7 +176,11 @@ pub struct MeterData {
     pub gate_reduction: f32,
     /// De-esser gain reduction in dB (≤ 0), peak of the last block
     pub de_esser_reduction: f32,
-    /// De-esser sidechain envelope peak in dBFS, range [-96, 0].
+    /// De-esser sidechain envelope peak in dBFS, range [-96, 0], peak of the
+    /// last block. Published every block, even while the de-esser is
+    /// bypassed. The frontend smooths it like the input and output levels,
+    /// and the de-esser panel draws it against a -60 dB floor, because
+    /// speech reads between about -10 and -50 dBFS.
     pub de_esser_sidechain_db: f32,
     /// Compressor gain reduction in dB (≤ 0), peak of the last block
     pub compressor_reduction: f32,

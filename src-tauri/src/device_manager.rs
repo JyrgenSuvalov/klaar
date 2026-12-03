@@ -29,12 +29,12 @@ use std::ptr;
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct AudioDevice {
-    /// CoreAudio device UID (unique, stable across reboots). Serialised as `"id"`.
+    /// CoreAudio device UID (unique, stable across reboots).
     #[serde(rename = "id")]
     pub uid: String,
     /// Human-readable display name
     pub name: String,
-    /// Native sample rate in Hz. Serialised as `"sampleRate"`.
+    /// Native sample rate in Hz.
     pub sample_rate: f64,
     /// Number of input or output channels (depending on query scope)
     pub channels: u32,

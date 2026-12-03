@@ -16,11 +16,10 @@ use crate::profile_manager::{AllDspParams, EqBandData};
 // Filter type enum
 // ────────────────────────────────────────────────────────────────────────────
 
-/// Biquad filter type, as the engine stores it and as profiles and IPC name it.
-///
-/// Serialised as a camelCase string (`"highPass"`, `"lowShelf"`). Profile
-/// files read it through [`FilterType::deserialize_or_bell`], so an unknown
-/// name loads as `Bell`; IPC reads it strictly, so `set_eq_band` rejects one.
+/// An EQ band's filter type, named in camelCase (`"highPass"`, `"lowShelf"`).
+/// A profile naming a type this build doesn't know loads that band as a
+/// bell; `set_eq_band` rejects an unknown name.
+// Profiles read it through `deserialize_or_bell`; IPC reads it strictly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]

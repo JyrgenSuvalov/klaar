@@ -653,7 +653,7 @@ export const useEngineStore = create<EngineState & EngineActions>((set, get) => 
 
 /**
  * Turn an engine-start failure into the banner's `EngineError`. The backend
- * sends `{ kind, message? }` (Rust `EngineError`, whose kinds are this
+ * sends an `EngineErrorPayload` (`{ kind, message? }`, whose kinds are this
  * union's types); anything else — an IPC failure, a plain string — is shown
  * as a generic error.
  */

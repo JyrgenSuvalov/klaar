@@ -279,7 +279,8 @@ pub fn get_meters(handle: State<'_, EngineHandle>) -> MeterData {
 #[derive(Debug, Clone, serde::Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SpectrumData {
-    /// 256 smoothed dB values, each in [DB_FLOOR, 0.0] (currently [-80.0, 0.0]).
+    /// 256 smoothed dB values, each from the analyser floor (`DB_FLOOR`,
+    /// -80 dB) to 0 dB.
     pub bins: Vec<f32>,
 }
 
@@ -716,8 +717,8 @@ pub fn set_bypass(
     Ok(())
 }
 
-/// EQ band data from the frontend. `filter_type` deserialises strictly:
-/// an unknown or internal name fails the call before anything is written.
+/// One EQ band as `set_eq_band` takes it. An unknown filter type fails the
+/// call before anything is written.
 #[derive(Debug, serde::Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
