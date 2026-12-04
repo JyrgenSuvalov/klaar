@@ -54,13 +54,6 @@ impl AudioRing {
         }
     }
 
-    /// A full ring holding exactly `samples`, ready to be consumed.
-    pub fn filled_with(samples: &[f32]) -> Self {
-        let ring = Self::new(samples.len());
-        ring.push(samples);
-        ring
-    }
-
     /// Maximum number of samples the ring can hold.
     #[inline]
     pub fn capacity(&self) -> usize {
@@ -75,7 +68,7 @@ impl AudioRing {
         write.wrapping_sub(read)
     }
 
-    #[inline]
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -209,17 +202,6 @@ mod tests {
         ring.push(&seq(20..24));
         assert_eq!(ring.pop(&mut out[..4]), 4);
         assert_eq!(&out[..4], &seq(20..24)[..]);
-    }
-
-    #[test]
-    fn filled_with_holds_the_clip_in_order() {
-        let clip = seq(0..7);
-        let ring = AudioRing::filled_with(&clip);
-        assert_eq!(ring.len(), 7);
-        assert_eq!(ring.push(&[1.0]), 0, "filled ring is full");
-        let mut out = vec![0.0; 7];
-        ring.pop(&mut out);
-        assert_eq!(out, clip);
     }
 
     #[test]

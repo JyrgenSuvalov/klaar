@@ -9,16 +9,18 @@
 ///   output render callback, which runs it through the DSP chain once (as
 ///   the call would hear it) and pushes the result to a monitoring ring. A
 ///   separate CoreAudio output unit on the user's headphone device plays
-///   that ring. The virtual mic fades to silence meanwhile. The clip plays
-///   once, at the pace the headphones take it; [`RecordingManager::poll_playback`]
-///   notices the end and releases the headphone unit.
+///   that ring. The virtual mic fades to silence meanwhile. The clip loops
+///   until Stop, at the pace the headphones take it, and every pass goes
+///   through the current settings, so knob changes are heard on the next
+///   block; [`RecordingManager::poll_playback`] releases the headphone unit
+///   if the engine stops or the headphones stop taking audio.
 ///
 /// All IPC commands run on non-real-time threads. Buffers cross to the audio
 /// threads only via `AudioEngineState`'s handoff slots and the `Arc`
 /// captured by the headphone callback.
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -43,10 +45,13 @@ const MONITOR_RING_CAPACITY: usize = 8192;
 /// middle of the clip.
 const MONITOR_PRIME: Duration = Duration::from_millis(30);
 
-/// How long past the clip's own length a playback may run before
-/// `poll_playback` gives up on it. Covers a slow-starting output (Bluetooth
-/// headsets can take a good fraction of a second) plus the monitor ring's
-/// latency; it only matters when the headphones stop taking audio.
+/// Fade applied to each end of the clip so the loop seam doesn't click.
+const SEAM_FADE: Duration = Duration::from_millis(5);
+
+/// How long the headphones may go without taking any audio before
+/// `poll_playback` gives up on a playback. Covers a slow-starting output
+/// (Bluetooth headsets can take a good fraction of a second); a looping clip
+/// never ends by itself, so this only matters when the headphones stop.
 const PLAYBACK_GRACE: Duration = Duration::from_secs(2);
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -58,54 +63,55 @@ const PLAYBACK_GRACE: Duration = Duration::from_secs(2);
 pub enum ClipBlock {
     /// The next stretch of the clip was written to the block.
     Played,
-    /// The clip has more to play but the caller isn't ready or the monitor
-    /// ring has no room for a block; the block was left untouched.
+    /// The caller isn't ready or the monitor ring has no room for a block;
+    /// the block was left untouched.
     Waiting,
-    /// The whole clip has been played; the block was left untouched.
-    Exhausted,
 }
 
-/// One listen-back of a recording.
+/// One listen-back of a recording, looping until it is stopped.
 ///
-/// Producer/consumer roles: the command thread fills `clip` before
-/// publishing; the output render callback consumes `clip` and produces
-/// `monitor`; the headphone callback consumes `monitor`.
+/// Roles: the command thread builds `clip` before publishing and never
+/// writes it again; the output render callback reads `clip` (advancing
+/// `pos`) and produces `monitor`; the headphone callback consumes `monitor`
+/// and counts what it took in `played`.
 pub struct Playback {
-    /// Raw recorded samples still to be played.
-    clip: AudioRing,
+    /// The recorded samples, faded in and out at the ends ([`SEAM_FADE`])
+    /// so the loop seam is silent rather than a click.
+    clip: Box<[f32]>,
+    /// Read position in `clip`; only the render callback touches it.
+    pos: AtomicUsize,
     /// Chain-processed clip on its way to the headphones.
     monitor: AudioRing,
-    /// Set by the render callback once `clip` has run dry.
-    clip_done: AtomicBool,
-    /// Real-time length of the whole clip.
-    duration: Duration,
+    /// Samples the headphones have taken from `monitor`, so a stalled
+    /// output can be noticed.
+    played: AtomicU64,
     /// [`MONITOR_PRIME`] in samples at the clip's rate.
     prime_samples: usize,
 }
 
 impl Playback {
     pub fn new(samples: &[f32], sample_rate: u32) -> Self {
+        let mut clip: Box<[f32]> = samples.into();
+        let fade =
+            ((SEAM_FADE.as_secs_f64() * f64::from(sample_rate)) as usize).min(clip.len() / 2);
+        apply_seam_fades(&mut clip, fade);
         Self {
-            clip: AudioRing::filled_with(samples),
+            clip,
+            pos: AtomicUsize::new(0),
             monitor: AudioRing::new(MONITOR_RING_CAPACITY),
-            clip_done: AtomicBool::new(false),
-            duration: Duration::from_secs_f64(samples.len() as f64 / f64::from(sample_rate.max(1))),
+            played: AtomicU64::new(0),
             prime_samples: (MONITOR_PRIME.as_secs_f64() * f64::from(sample_rate)) as usize,
         }
     }
 
     /// Render callback: write the next stretch of the clip into `out`,
-    /// padding a short final block with silence.
+    /// wrapping to its start (as often as needed) at the end.
     ///
     /// The clip only advances when `ready` and the monitor ring has room for
     /// the whole block, so it plays at the pace the headphones take it and
     /// no sample is dropped when they start late or stall. Real-time safe.
     #[inline]
     pub fn next_block(&self, out: &mut [f32], ready: bool) -> ClipBlock {
-        if self.clip.is_empty() {
-            self.clip_done.store(true, Ordering::Release);
-            return ClipBlock::Exhausted;
-        }
         // A block bigger than the whole ring takes only a ring's worth of
         // the clip (once the ring is empty); the rest of the block is
         // silence, so nothing taken from the clip can be dropped on push.
@@ -114,8 +120,21 @@ impl Playback {
         if !ready || room < take {
             return ClipBlock::Waiting;
         }
-        let n = self.clip.pop(&mut out[..take]);
-        out[n..].fill(0.0);
+        let len = self.clip.len();
+        if len == 0 {
+            out.fill(0.0);
+            return ClipBlock::Played;
+        }
+        let mut pos = self.pos.load(Ordering::Relaxed);
+        let mut written = 0;
+        while written < take {
+            let n = (take - written).min(len - pos);
+            out[written..written + n].copy_from_slice(&self.clip[pos..pos + n]);
+            written += n;
+            pos = (pos + n) % len;
+        }
+        self.pos.store(pos, Ordering::Relaxed);
+        out[take..].fill(0.0);
         ClipBlock::Played
     }
 
@@ -123,13 +142,11 @@ impl Playback {
     /// callback's own state, starting `false`.
     ///
     /// Plays silence until the ring holds a cushion of at least one block
-    /// and [`MONITOR_PRIME`] (or the clip has been fully rendered), then
-    /// plays from it. An underrun mid-clip drops back to priming, so a late
-    /// render turns into one longer pause rather than a run of gaps.
-    /// Real-time safe.
+    /// and [`MONITOR_PRIME`], then plays from it. An underrun drops back to
+    /// priming, so a late render turns into one longer pause rather than a
+    /// run of gaps. Real-time safe.
     #[inline]
     pub fn fill_headphones(&self, out: &mut [f32], primed: &mut bool) {
-        let clip_done = self.clip_done.load(Ordering::Acquire);
         if !*primed {
             // Room-gated pushes may never quite fill the ring, so never ask
             // for more than half of it.
@@ -137,7 +154,7 @@ impl Playback {
                 .prime_samples
                 .max(out.len())
                 .min(self.monitor.capacity() / 2);
-            if !clip_done && self.monitor.len() < cushion {
+            if self.monitor.len() < cushion {
                 out.fill(0.0);
                 return;
             }
@@ -145,7 +162,8 @@ impl Playback {
         }
         let n = self.monitor.pop(out);
         out[n..].fill(0.0);
-        if n < out.len() && !clip_done {
+        self.played.fetch_add(n as u64, Ordering::Relaxed);
+        if n < out.len() {
             *primed = false;
         }
     }
@@ -157,18 +175,55 @@ impl Playback {
         &self.monitor
     }
 
-    /// Whether the whole clip has been rendered and the headphones have
-    /// taken all of it.
-    pub fn is_finished(&self) -> bool {
-        self.clip_done.load(Ordering::Acquire) && self.monitor.is_empty()
+    /// The clip as it plays: the recording with its seam fades.
+    #[cfg(test)]
+    pub fn clip(&self) -> &[f32] {
+        &self.clip
+    }
+
+    /// Samples the headphones have taken so far.
+    pub fn played(&self) -> u64 {
+        self.played.load(Ordering::Relaxed)
     }
 }
 
-/// Whether a playback that has been running for `elapsed` is over: nothing
-/// is rendering it, it has played out, or it has overrun its length by more
-/// than [`PLAYBACK_GRACE`] (the headphones stopped taking audio).
-fn playback_over(playback: &Playback, rendering: bool, elapsed: Duration) -> bool {
-    !rendering || playback.is_finished() || elapsed > playback.duration + PLAYBACK_GRACE
+/// Fade the first and last `fade` samples of `clip` from and to silence, so
+/// looping it has no step at the seam.
+fn apply_seam_fades(clip: &mut [f32], fade: usize) {
+    let len = clip.len();
+    for i in 0..fade {
+        let gain = i as f32 / fade as f32;
+        clip[i] *= gain;
+        clip[len - 1 - i] *= gain;
+    }
+}
+
+/// When the headphones last took audio from a playback.
+struct Progress {
+    played: u64,
+    at: Instant,
+}
+
+impl Progress {
+    fn new(now: Instant) -> Self {
+        Self { played: 0, at: now }
+    }
+
+    /// Record the headphones' `played` count at `now`; returns how long it
+    /// has been since it last moved.
+    fn observe(&mut self, played: u64, now: Instant) -> Duration {
+        if played != self.played {
+            self.played = played;
+            self.at = now;
+        }
+        now.saturating_duration_since(self.at)
+    }
+}
+
+/// Whether a playback is over: nothing is rendering it, or the headphones
+/// have taken no audio for longer than [`PLAYBACK_GRACE`].
+fn playback_over(rendering: bool, since_progress: Duration) -> bool {
+    !rendering || since_progress > PLAYBACK_GRACE
 }
 
 /// Copy out everything currently in `ring`.
@@ -187,7 +242,7 @@ fn drain(ring: &AudioRing) -> Vec<f32> {
 struct ActivePlayback {
     unit: AudioUnit,
     playback: Arc<Playback>,
-    started: Instant,
+    progress: Progress,
 }
 
 /// Manages record and playback lifecycle.
@@ -351,7 +406,7 @@ impl RecordingManager {
         self.playback = Some(ActivePlayback {
             unit,
             playback,
-            started: Instant::now(),
+            progress: Progress::new(Instant::now()),
         });
 
         log::info!(
@@ -376,15 +431,18 @@ impl RecordingManager {
     }
 
     /// Report whether playback is still running, tearing it down if it has
-    /// ended: the clip played out, the engine stopped (or never ran) so
-    /// nothing is rendering it, or the headphones stopped taking audio and
-    /// the clip overran its length by more than [`PLAYBACK_GRACE`].
+    /// stopped working: the engine stopped (or never ran) so nothing is
+    /// rendering it, or the headphones took no audio for longer than
+    /// [`PLAYBACK_GRACE`]. The clip itself loops until stopped.
     pub fn poll_playback(&mut self, engine_state: &AudioEngineState, engine_running: bool) -> bool {
-        let Some(active) = &self.playback else {
+        let Some(active) = &mut self.playback else {
             return false;
         };
         let rendering = engine_running && engine_state.is_playback_set();
-        if !playback_over(&active.playback, rendering, active.started.elapsed()) {
+        let since_progress = active
+            .progress
+            .observe(active.playback.played(), Instant::now());
+        if !playback_over(rendering, since_progress) {
             return true;
         }
         self.stop_playback(engine_state);
@@ -609,54 +667,78 @@ mod tests {
 
     // ── Playback ────────────────────────────────────────────────────────────
 
+    // At the test rate of 100 Hz the 5 ms seam fade rounds to 0 samples, so
+    // these clips play back exactly as recorded.
+
     #[test]
-    fn playback_plays_the_clip_once_then_reports_done() {
+    fn playback_loops_the_clip() {
         let pb = Playback::new(&[1.0, 2.0, 3.0, 4.0, 5.0], SR);
         let mut block = [9.0f32; 3];
 
+        let mut heard = Vec::new();
+        for _ in 0..4 {
+            assert_eq!(pb.next_block(&mut block, true), ClipBlock::Played);
+            heard.extend_from_slice(&block);
+        }
+        assert_eq!(
+            heard,
+            [1.0, 2.0, 3.0, 4.0, 5.0, 1.0, 2.0, 3.0, 4.0, 5.0, 1.0, 2.0],
+            "wraps to the start, no gap at the seam"
+        );
+    }
+
+    #[test]
+    fn a_clip_shorter_than_a_block_repeats_within_the_block() {
+        let pb = Playback::new(&[1.0, 2.0], SR);
+        let mut block = [0.0f32; 5];
         assert_eq!(pb.next_block(&mut block, true), ClipBlock::Played);
-        assert_eq!(block, [1.0, 2.0, 3.0]);
+        assert_eq!(block, [1.0, 2.0, 1.0, 2.0, 1.0]);
         assert_eq!(pb.next_block(&mut block, true), ClipBlock::Played);
         assert_eq!(
             block,
-            [4.0, 5.0, 0.0],
-            "short final block is padded with silence"
+            [2.0, 1.0, 2.0, 1.0, 2.0],
+            "carries on from position 1"
         );
-        assert!(!pb.is_finished(), "end not yet observed");
-
-        block = [9.0; 3];
-        assert_eq!(
-            pb.next_block(&mut block, true),
-            ClipBlock::Exhausted,
-            "no looping"
-        );
-        assert_eq!(block, [9.0; 3], "exhausted clip leaves the buffer alone");
-        assert!(pb.is_finished());
     }
 
     #[test]
-    fn playback_is_not_finished_until_the_monitor_drains() {
-        let pb = Playback::new(&[1.0], SR);
-        let mut block = [0.0f32; 4];
-        assert_eq!(pb.next_block(&mut block, true), ClipBlock::Played);
-        pb.monitor().push(&block);
-        assert_eq!(pb.next_block(&mut block, true), ClipBlock::Exhausted);
-        assert!(!pb.is_finished(), "headphones still have samples to play");
-
-        let mut out = [0.0f32; 4];
-        pb.monitor().pop(&mut out);
-        assert!(pb.is_finished());
-    }
-
-    #[test]
-    fn zero_length_block_does_not_end_the_clip() {
+    fn zero_length_block_does_not_move_the_clip() {
         let pb = Playback::new(&[1.0, 2.0], SR);
-        assert_ne!(pb.next_block(&mut [], true), ClipBlock::Exhausted);
-        assert!(!pb.is_finished());
+        assert_eq!(pb.next_block(&mut [], true), ClipBlock::Played);
 
         let mut block = [0.0f32; 2];
         assert_eq!(pb.next_block(&mut block, true), ClipBlock::Played);
         assert_eq!(block, [1.0, 2.0]);
+    }
+
+    /// At 48 kHz the seam fade is 240 samples at each end: the loop joins
+    /// silence to silence instead of stepping from the last sample to the
+    /// first.
+    #[test]
+    fn the_loop_seam_is_faded() {
+        let pb = Playback::new(&[1.0; 1000], 48_000);
+        let mut once = [0.0f32; 1000];
+        assert_eq!(pb.next_block(&mut once, true), ClipBlock::Played);
+
+        assert_eq!(once[0], 0.0, "fades in from silence");
+        assert_eq!(once[999], 0.0, "fades out to silence");
+        assert!(
+            once[..240].windows(2).all(|w| w[1] > w[0]),
+            "rising fade-in"
+        );
+        assert!(
+            once[760..].windows(2).all(|w| w[1] < w[0]),
+            "falling fade-out"
+        );
+        assert!(once[240..760].iter().all(|&s| s == 1.0), "middle untouched");
+    }
+
+    #[test]
+    fn a_very_short_clip_fades_over_at_most_half_its_length() {
+        let pb = Playback::new(&[1.0; 10], 48_000);
+        let mut once = [0.0f32; 10];
+        pb.next_block(&mut once, true);
+        assert_eq!(once, [0.0, 0.2, 0.4, 0.6, 0.8, 0.8, 0.6, 0.4, 0.2, 0.0]);
     }
 
     #[test]
@@ -739,45 +821,46 @@ mod tests {
     }
 
     #[test]
-    fn the_tail_plays_without_a_full_cushion_once_the_clip_is_rendered() {
-        let pb = Playback::new(&[0.5; 3], SR);
-        let mut block = [0.0f32; 4];
-        assert_eq!(pb.next_block(&mut block, true), ClipBlock::Played);
-        pb.monitor().push(&block[..3]);
-        assert_eq!(pb.next_block(&mut block, true), ClipBlock::Exhausted);
-
+    fn headphones_count_what_they_take() {
+        let pb = Playback::new(&[0.5; 40], SR);
         let mut primed = false;
-        let mut out = [9.0f32; 8];
+        let mut out = [0.0f32; 8];
+
         pb.fill_headphones(&mut out, &mut primed);
-        assert_eq!(out, [0.5, 0.5, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0]);
-        assert!(pb.is_finished());
+        assert_eq!(pb.played(), 0, "priming takes nothing");
+
+        pb.monitor().push(&[0.5; 13]);
+        pb.fill_headphones(&mut out, &mut primed);
+        pb.fill_headphones(&mut out, &mut primed);
+        assert_eq!(pb.played(), 13, "a full block, then the 5 left");
     }
 
     #[test]
-    fn playback_over_when_unrendered_finished_or_overdue() {
-        let clip = [0.0; SR as usize]; // 1 s
-        let pb = Playback::new(&clip, SR);
-        let on_time = Duration::from_millis(500);
+    fn progress_tracks_when_the_headphones_last_took_audio() {
+        let t0 = Instant::now();
+        let mut progress = Progress::new(t0);
+        let s = Duration::from_secs;
 
-        assert!(!playback_over(&pb, true, on_time));
-        assert!(playback_over(&pb, false, on_time), "engine stopped");
+        assert_eq!(progress.observe(0, t0 + s(1)), s(1), "nothing taken yet");
+        assert_eq!(progress.observe(480, t0 + s(2)), Duration::ZERO, "moved");
+        assert_eq!(
+            progress.observe(480, t0 + s(5)),
+            s(3),
+            "stalled since t0 + 2 s"
+        );
+    }
+
+    #[test]
+    fn playback_over_when_unrendered_or_stalled() {
+        assert!(!playback_over(true, Duration::ZERO));
+        assert!(playback_over(false, Duration::ZERO), "engine stopped");
         assert!(
-            !playback_over(&pb, true, Duration::from_secs(1) + PLAYBACK_GRACE),
+            !playback_over(true, PLAYBACK_GRACE),
             "still within the grace period"
         );
         assert!(
-            playback_over(
-                &pb,
-                true,
-                Duration::from_secs(1) + PLAYBACK_GRACE + Duration::from_millis(1)
-            ),
-            "headphones stalled: give up after length + grace"
+            playback_over(true, PLAYBACK_GRACE + Duration::from_millis(1)),
+            "headphones stopped taking audio"
         );
-
-        let done = Playback::new(&[1.0], SR);
-        let mut block = [0.0f32; 1];
-        done.next_block(&mut block, true);
-        done.next_block(&mut block, true);
-        assert!(playback_over(&done, true, Duration::ZERO), "played out");
     }
 }

@@ -425,9 +425,7 @@ impl OutputRenderer {
             Some(ClipBlock::Waiting) => {
                 render_live(chain, mute, fade, state, out, processing, sr, 0.0)
             }
-            Some(ClipBlock::Exhausted) | None => {
-                render_live(chain, mute, fade, state, out, processing, sr, 1.0)
-            }
+            None => render_live(chain, mute, fade, state, out, processing, sr, 1.0),
         }
     }
 }
@@ -652,7 +650,7 @@ mod tests {
         let out = rig.render(&vec![0.3; BLOCK]);
 
         assert!(is_silent(&out), "clip or mic leaked to the virtual mic");
-        assert_eq!(drain(playback.monitor()), clip);
+        assert_eq!(drain(playback.monitor()), playback.clip());
     }
 
     #[test]
@@ -689,17 +687,18 @@ mod tests {
         );
 
         rig.render(&[0.5; BLOCK]);
-        assert_eq!(drain(playback.monitor()), vec![0.7; BLOCK]);
+        assert_eq!(drain(playback.monitor()), playback.clip());
     }
 
     #[test]
-    fn live_mic_fades_back_in_when_the_clip_ends_without_a_backlog() {
+    fn live_mic_fades_back_in_when_playback_stops_without_a_backlog() {
         let mut rig = Rig::new(false);
-        let (playback, _) = start_playback(&mut rig, &vec![0.7; BLOCK + BLOCK / 2]);
-
-        // Second half block of the clip.
+        start_playback(&mut rig, &vec![0.7; BLOCK * 4]);
         let out = rig.render(&vec![0.1; BLOCK]);
         assert!(is_silent(&out));
+
+        // What stop_playback does.
+        rig.state.clear_playback();
 
         let mut resumed = Vec::new();
         for _ in 0..30 {
@@ -719,9 +718,6 @@ mod tests {
             &[0.4; BLOCK][..],
             "back to the bit-exact live mic"
         );
-
-        drain(playback.monitor());
-        assert!(playback.is_finished());
     }
 
     /// Listen-back keeps the virtual mic silent, but the mic FIFO must
@@ -783,17 +779,28 @@ mod tests {
             "clip advanced past what the headphones could take"
         );
 
-        // Now the headphones take every block as it comes.
-        while !playback.is_finished() {
+        // Now the headphones take every block as it comes, past the end of
+        // the clip and into the next pass.
+        while heard.len() < clip.len() * 2 {
             rig.render(&[0.3; BLOCK]);
             heard.extend(drain(playback.monitor()));
         }
-        assert_eq!(heard, clip, "every sample delivered, in order");
+        let played = playback.clip();
+        assert_eq!(
+            &heard[..clip.len()],
+            played,
+            "every sample delivered, in order"
+        );
+        assert_eq!(
+            &heard[clip.len()..clip.len() * 2],
+            played,
+            "then the clip again, straight after"
+        );
     }
 
     /// The headphones pull 4 render blocks at a time, a render block out of
     /// phase with the virtual device: without a cushion each pull would find
-    /// one block short and play a gap inside the clip.
+    /// one block short and play a gap inside the clip or at the loop seam.
     #[test]
     fn headphones_pulling_bigger_blocks_hear_no_gaps_inside_the_clip() {
         const HP_BLOCK: usize = BLOCK * 4;
@@ -818,22 +825,14 @@ mod tests {
             for _ in 0..HP_BLOCK / BLOCK {
                 rig.render(&[0.0; BLOCK]);
             }
-            if playback.is_finished() {
-                break;
-            }
         }
-        assert!(playback.is_finished(), "clip never finished");
 
-        let start = heard
-            .iter()
-            .position(|&s| s != 0.0)
-            .expect("clip never heard");
-        assert_eq!(
-            &heard[start..start + len],
-            &clip[..],
-            "gap or glitch inside the clip"
+        // Three passes back to back, from wherever the first one starts.
+        let played = playback.clip().repeat(3);
+        assert!(
+            heard.windows(played.len()).any(|w| w == played.as_slice()),
+            "gap or glitch inside the clip or at the loop seam"
         );
-        assert!(heard[start + len..].iter().all(|&s| s == 0.0));
     }
 
     #[test]
@@ -852,11 +851,15 @@ mod tests {
         for _ in 0..fade_blocks {
             reference.process(&mut [0.0; BLOCK], SR);
         }
-        let mut expected = clip.clone();
+        let mut expected = playback.clip().to_vec();
         for block in expected.chunks_mut(BLOCK) {
             reference.process(block, SR);
         }
-        assert_ne!(expected, clip, "chain should have changed the clip");
+        assert_ne!(
+            expected,
+            playback.clip(),
+            "chain should have changed the clip"
+        );
         assert_eq!(drain(playback.monitor()), expected);
     }
 
@@ -866,7 +869,7 @@ mod tests {
         rig.params.set_muted(true);
         let clip = vec![0.25; BLOCK];
         let (playback, _) = start_playback(&mut rig, &clip);
-        assert_eq!(drain(playback.monitor()), clip);
+        assert_eq!(drain(playback.monitor()), playback.clip());
     }
 
     #[test]

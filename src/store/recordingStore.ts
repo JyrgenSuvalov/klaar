@@ -137,7 +137,8 @@ export const useRecordingStore = create<RecordingState & RecordingActions>(
           return;
         }
 
-        // The clip plays once; ask the backend when it has finished.
+        // The clip loops until Stop. Poll anyway: the backend ends playback
+        // by itself if the engine stops or the headphones stop taking audio.
         const poll = setInterval(() => {
           invoke<boolean>("poll_playback")
             .then((playing) => {
