@@ -235,12 +235,11 @@ pub fn init_tray<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::erro
     app.manage(TrayMenu(std::sync::Mutex::new(menu.clone())));
 
     let tray = TrayIconBuilder::with_id("main")
-        .icon(icon)
         // Template mode: AppKit treats the alpha channel as a silhouette and
         // tints it to match the menu bar appearance (light/dark mode, focus,
         // reduce-transparency, high-contrast). Non-negotiable for menu-bar
         // extras — the glyphs encode state by shape, not colour.
-        .icon_as_template(true)
+        .icon_templated(icon)
         .menu(&menu)
         // macOS opens tray menus on right-click by default; keep left-click
         // bound to the existing toggle handler.
@@ -395,17 +394,9 @@ fn apply_tray_state<R: Runtime>(app: &AppHandle<R>, resolved: TrayState) {
         return;
     };
     if let Ok(icon) = load_icon(app, resolved) {
-        let _ = tray.set_icon(Some(icon));
-        // Re-apply the template flag after every icon swap. Upstream
-        // `tray-icon` (≤0.21.3 at time of writing) hardcodes
-        // `is_template = false` inside its macOS `set_icon` implementation,
-        // ignoring the value we passed at builder time. Without this line,
-        // the cold-launch icon is correctly tinted but flips to raw black
-        // pixels on the first state update — visible in dark mode as a
-        // pure-black silhouette that ignores the menu bar appearance.
-        // Re-asserting the flag here forces `nsimage.setTemplate(true)` on
-        // the freshly-installed NSImage and restores AppKit's auto-tinting.
-        let _ = tray.set_icon_as_template(true);
+        // Every swap must stay a template image: plain `set_icon` installs
+        // the glyph untinted, a pure-black silhouette in dark mode.
+        let _ = tray.set_icon_templated(Some(icon));
     }
 
     // Tooltip composition handles overlays that the icon variant alone
