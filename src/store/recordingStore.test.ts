@@ -55,7 +55,7 @@ describe("recordingStore playback", () => {
     expect(calls("poll_playback")).toBe(0);
   });
 
-  it("clears isPlaying when the backend reports the clip has ended", async () => {
+  it("clears isPlaying when the backend reports playback has ended", async () => {
     let playing = true;
     backend({ poll_playback: () => Promise.resolve(playing) });
 
