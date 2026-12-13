@@ -1,35 +1,53 @@
 # Releasing Klaar
 
-Releases are produced by two GitHub Actions workflows in
+Releases are produced by three GitHub Actions workflows in
 `.github/workflows/`:
 
-- `release-prepare.yml` — bumps version sites, commits, tags, and
-  dispatches the build (runs on `ubuntu-latest`).
+- `release-prepare.yml` — bumps the version sites on a
+  `release/v<version>` branch and opens a draft PR (runs on
+  `ubuntu-latest`).
+- `release-tag.yml` — when a version bump lands on `main`, tags the
+  commit `v<version>` and dispatches the build (runs on `ubuntu-latest`).
 - `release.yml` — runs gates, builds the universal DMG via
   `pnpm build:release:universal`, and creates a **draft** GitHub Release
   with the DMG attached (runs on `macos-15`).
 
-Neither workflow code-signs or notarizes. Klaar ships ad-hoc signed.
+None of them code-signs or notarizes. Klaar ships ad-hoc signed.
+
+`main` requires the CI checks (`ci-must-pass` ruleset), so the version bump
+goes through a PR like any other change.
 
 ## Standard release
 
 1. Open **Actions** → **release-prepare** on GitHub.
 2. Click **Run workflow**, enter the new version (e.g. `0.2.0`, no
    leading `v`), and run.
-3. Wait for `release-prepare` to complete (≈1 min). It pushes a commit
-   `release: v<version>` and tag `v<version>` to `main`, then
-   dispatches `release.yml` against the tag.
-4. Wait for `release.yml` to complete (≈10–15 min). It produces
+3. Wait for `release-prepare` to complete (≈1 min). It opens a draft PR
+   `release: v<version>` from branch `release/v<version>`.
+4. Open the PR and click **Ready for review**. That runs CI; a draft PR
+   opened by the workflow doesn't.
+5. When CI passes, merge the PR. `release-tag` tags the merge commit
+   `v<version>` and dispatches `release.yml` against the tag.
+6. Wait for `release.yml` to complete (≈10–15 min). It produces
    `Klaar_<version>_universal.dmg` and creates a draft GitHub Release.
-5. Open **Releases**, find the draft `v<version>`, review the
+7. Open **Releases**, find the draft `v<version>`, review the
    auto-generated notes and the attached DMG, edit if needed, then click
    **Publish release**.
 
-## Manual override: tag was bumped by hand
+`release-prepare` opens the PR with `GITHUB_TOKEN`, which needs **Settings
+→ Actions → General → Allow GitHub Actions to create and approve pull
+requests** turned on.
 
-If you bumped the three version sites (and `src-tauri/Cargo.lock`, see
-below) and pushed the tag yourself, skip
-`release-prepare` entirely:
+## Manual version bump
+
+Open a PR that bumps the three version sites and `src-tauri/Cargo.lock`
+(see below), then mark it ready and merge it as above. `release-tag` tags
+it the same way.
+
+## Manual override: the tag already exists
+
+If `v<version>` was pushed by hand, `release-tag` doesn't retag it. To build
+it:
 
 1. Open **Actions** → **release** → **Run workflow**.
 2. Select the existing tag (e.g. `v0.2.0`) as the ref.
@@ -42,7 +60,7 @@ The bump commit and tag stay on `main` even if `release.yml` fails. To
 recover:
 
 1. Diagnose the failure from the Actions logs.
-2. Push a fix to `main`. If the fix needs to be on the tagged ref
+2. Merge a fix to `main` through a PR. If the fix needs to be on the tagged ref
    itself, force-move the tag (`git tag -f v<version> <new-sha> && git
    push -f origin v<version>`); otherwise leave the tag alone — gates
    and the build will run against the tagged commit.

@@ -1,0 +1,112 @@
+name: release-tag
+
+# Tags a version bump once it lands on main, then dispatches release.yml.
+#
+# Runs on pushes to main that touch package.json. If the push changed
+# package.json's version and v<version> isn't tagged yet, it tags the pushed
+# commit and dispatches release.yml against the tag. A tag pushed with
+# GITHUB_TOKEN doesn't trigger release.yml's `push: tags` itself, so the
+# dispatch is explicit.
+#
+# The bump normally arrives as the PR that release-prepare.yml opens, but a
+# hand-made bump PR is tagged the same way.
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - package.json
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: release-tag
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    name: tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      BEFORE: ${{ github.event.before }}
+    steps:
+      - name: Checkout pushed commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Decide whether to tag
+        id: decide
+        run: |
+          set -euo pipefail
+          VERSION="$(node -p 'require("./package.json").version')"
+          TAG="v${VERSION}"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+          # The version before this push. A first push or an unknown parent
+          # has no previous version, which counts as a change.
+          PREV=""
+          if [[ -n "$BEFORE" && ! "$BEFORE" =~ ^0+$ ]] && git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+            PREV="$(git show "${BEFORE}:package.json" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).version))')"
+          fi
+
+          if [[ "$PREV" == "$VERSION" ]]; then
+            echo "package.json version unchanged ($VERSION); nothing to tag."
+            echo "tag_it=false" >> "$GITHUB_OUTPUT"
+          elif git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1; then
+            echo "::warning::Version changed to $VERSION but ${TAG} already exists; not retagging."
+            echo "tag_it=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Version ${PREV:-<none>} -> $VERSION; will tag ${TAG}."
+            echo "tag_it=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Verify all three version sites
+        if: steps.decide.outputs.tag_it == 'true'
+        env:
+          VERSION: ${{ steps.decide.outputs.version }}
+        run: |
+          set -euo pipefail
+          extract_cargo_version() {
+            awk '/^\[package\]/{p=1;next} /^\[/{p=0} p && /^version[[:space:]]*=/{ if (match($0, /"[^"]*"/)) print substr($0, RSTART+1, RLENGTH-2); exit }' "$1"
+          }
+          CONF="$(node -p 'require("./src-tauri/tauri.conf.json").version')"
+          CARGO="$(extract_cargo_version src-tauri/Cargo.toml)"
+          if [[ "$CONF" != "$VERSION" || "$CARGO" != "$VERSION" ]]; then
+            echo "::error::Version sites disagree: package.json=$VERSION tauri.conf.json=$CONF Cargo.toml=$CARGO."
+            exit 1
+          fi
+          echo "All three version sites are $VERSION."
+
+      - name: Create and push annotated tag
+        if: steps.decide.outputs.tag_it == 'true'
+        env:
+          TAG: ${{ steps.decide.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$TAG" -m "Release ${TAG}" "$GITHUB_SHA"
+          git push origin "refs/tags/${TAG}:refs/tags/${TAG}"
+
+      - name: Dispatch release.yml against the new tag
+        if: steps.decide.outputs.tag_it == 'true'
+        env:
+          TAG: ${{ steps.decide.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh workflow run release.yml --ref "$TAG"
+          {
+            echo "## release-tag summary"
+            echo ""
+            echo "- **Tag:** [${TAG}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${TAG})"
+            echo "- **Dispatched:** [release.yml runs](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/workflows/release.yml)"
+          } >> "$GITHUB_STEP_SUMMARY"
