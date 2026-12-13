@@ -1,5 +1,10 @@
 name: release-prepare
 
+# Bumps the app version on a release/v<version> branch and opens a draft PR.
+# main requires the CI checks (ci-must-pass ruleset), so the bump can't be
+# pushed there directly. Mark the PR ready for review to run CI, then merge
+# it: release-tag.yml tags the merge commit and dispatches release.yml.
+
 on:
   workflow_dispatch:
     inputs:
@@ -10,7 +15,7 @@ on:
 
 permissions:
   contents: write
-  actions: write
+  pull-requests: write
 
 jobs:
   prepare:
@@ -54,6 +59,16 @@ jobs:
             exit 1
           fi
           echo "Tag ${TAG} is free."
+
+      - name: Fail if release branch already exists
+        run: |
+          set -euo pipefail
+          BRANCH="release/v${VERSION}"
+          if git ls-remote --exit-code --heads origin "refs/heads/${BRANCH}" >/dev/null 2>&1; then
+            echo "::error::Branch ${BRANCH} already exists on origin. Merge or close its PR and delete the branch first."
+            exit 1
+          fi
+          echo "Branch ${BRANCH} is free."
 
       - name: Bump package.json
         run: |
@@ -142,37 +157,48 @@ jobs:
             exit 1
           fi
 
-      - name: Commit and push
+      - name: Commit and push release branch
         run: |
           set -euo pipefail
+          BRANCH="release/v${VERSION}"
+          git switch -c "$BRANCH"
           git add package.json src-tauri/tauri.conf.json src-tauri/Cargo.toml
           [ -f src-tauri/Cargo.lock ] && git add src-tauri/Cargo.lock || true
           git status --porcelain
           git commit -m "release: v${VERSION}"
-          git push origin main
+          git push origin "refs/heads/${BRANCH}:refs/heads/${BRANCH}"
 
-      - name: Create and push annotated tag
+      # Opened as a draft: ci.yml skips drafts, and a PR opened with
+      # GITHUB_TOKEN would otherwise need its CI runs approved by hand.
+      # Marking it ready for review runs CI as the person who marks it.
+      - name: Open draft PR
+        id: pr
         run: |
           set -euo pipefail
-          TAG="v${VERSION}"
-          git tag -a "$TAG" -m "Release v${VERSION}"
-          git push origin "$TAG"
+          BRANCH="release/v${VERSION}"
+          BODY="$(cat <<EOF
+          Bumps the app version to ${VERSION} in package.json, src-tauri/tauri.conf.json, src-tauri/Cargo.toml and src-tauri/Cargo.lock.
 
-      - name: Dispatch release.yml against the new tag
-        run: |
-          set -euo pipefail
-          TAG="v${VERSION}"
-          gh workflow run release.yml --ref "$TAG"
+          The driver version and \`MIN_DRIVER_VERSION\` are not touched (see docs/releasing.md).
+
+          1. Mark this PR ready for review to run CI.
+          2. Merge it. release-tag.yml then tags the merge commit \`v${VERSION}\` and dispatches release.yml, which builds the DMG and creates a draft GitHub Release.
+          EOF
+          )"
+          URL="$(gh pr create --draft --base main --head "$BRANCH" \
+            --title "release: v${VERSION}" --body "$BODY")"
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+          echo "Opened $URL"
 
       - name: Workflow summary
+        env:
+          PR_URL: ${{ steps.pr.outputs.url }}
         run: |
           set -euo pipefail
-          TAG="v${VERSION}"
-          REPO_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}"
           {
             echo "## release-prepare summary"
             echo ""
             echo "- **Version:** \`${VERSION}\`"
-            echo "- **Tag:** [${TAG}](${REPO_URL}/releases/tag/${TAG})"
-            echo "- **Dispatched:** [release.yml runs](${REPO_URL}/actions/workflows/release.yml)"
+            echo "- **PR:** ${PR_URL}"
+            echo "- **Next:** mark the PR ready for review, then merge it. release-tag.yml tags \`v${VERSION}\` and dispatches release.yml."
           } >> "$GITHUB_STEP_SUMMARY"
