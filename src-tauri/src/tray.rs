@@ -452,46 +452,39 @@ fn infer_base_state(handle: &EngineHandle) -> TrayState {
     }
 }
 
-fn load_icon<R: Runtime>(
-    app: &AppHandle<R>,
-    state: TrayState,
-) -> Result<Image<'static>, Box<dyn std::error::Error>> {
-    // Filenames are *semantic* (default/warning/error/muted) rather than
-    // colour-named — the assets are macOS template images (monochrome,
-    // auto-tinted by AppKit), so colour names wouldn't describe what's on
-    // disk. The `TrayState` enum still uses colour names
-    // because every call site reasons about it that way ("turn it red on
-    // error"); the mapping here is the seam between the two vocabularies.
-    //
-    // We deliberately load the `-2x.png` (44×44) variant rather than the
-    // `.png` (22×22). The `tray-icon` crate's macOS backend decodes our
-    // bytes into an `NSImage` that keeps the source bitmap's pixel
-    // dimensions in its rep, then forcibly calls `nsimage.setSize` to
-    // 18pt height (proportional width). When the bitmap is 44×44 and the
-    // logical size is ~18pt, AppKit infers a scale factor of ~2.44× and
-    // uses the high-res bitmap directly on Retina displays — this is the
-    // standard NSImage HiDPI trick, just driven by the upstream crate
-    // rather than by us.
-    //
-    // Feeding it the 22×22 source instead would give a ~1.22× NSImage —
-    // effectively non-Retina-aware, blurry on every modern Mac. The 22×22
-    // assets ship anyway as design artefacts (the @1x is the
-    // pixel-tight master) but they're not loaded
-    // at runtime. On non-Retina Macs the 44×44 source gets downsampled
-    // to ~18×18px on screen — high-quality but not pixel-perfect; an
-    // acceptable trade in 2026.
-    //
-    // The 18pt target is hardcoded in `tray-icon` and we can't change it
-    // without reaching past the Tauri abstraction (`ns_status_item()`).
-    // It's close enough to the bjango-article 22pt working area for the
-    // ~16pt glyph guide we designed against to read at the intended
-    // weight.
-    let filename = match state {
+/// The bundled icon for `state`, under `icons/`.
+///
+/// Filenames are *semantic* (default/warning/error/muted) rather than
+/// colour-named: the assets are macOS template images (monochrome, tinted by
+/// AppKit), so colour names wouldn't describe what's on disk. `TrayState`
+/// still uses colour names because every call site reasons about it that way
+/// ("turn it red on error"); this mapping is the seam between the two.
+///
+/// Every icon is 32x44 px. `tray-icon` (0.27+) draws a custom icon at its
+/// pixel size divided by its scale factor, capped at 22pt (the menu bar's
+/// height). Tauri builds the icon with a scale factor of 1.0, so anything
+/// taller than 22 px is drawn at exactly 22pt; at 44 px that is exactly 2 px
+/// per point, pixel-sharp on Retina. The assets are the 32x32 glyph art with
+/// 6 transparent rows above and below, so the glyph sits at 16pt (the size
+/// Apple suggests for menu bar extras) inside the 22pt slot, 16pt wide.
+///
+/// Before `tray-icon` 0.27 the crate forced every icon to 18pt tall, and the
+/// unpadded 32x32 art filled it. Under 0.27 that art filled the full 22pt,
+/// visibly taller than the neighbouring menu bar items.
+fn icon_filename(state: TrayState) -> &'static str {
+    match state {
         TrayState::Green => "tray-default-2x.png",
         TrayState::Yellow => "tray-warning-2x.png",
         TrayState::Muted => "tray-muted-2x.png",
         TrayState::Red => "tray-error-2x.png",
-    };
+    }
+}
+
+fn load_icon<R: Runtime>(
+    app: &AppHandle<R>,
+    state: TrayState,
+) -> Result<Image<'static>, Box<dyn std::error::Error>> {
+    let filename = icon_filename(state);
 
     // Production: icons live under Contents/Resources/icons/ (declared in
     // tauri.conf.json `bundle.resources`). Development: fall back to the
@@ -921,6 +914,28 @@ pub fn refresh_tray_menu_labels<R: Runtime>(app: &AppHandle<R>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every tray icon is 32x44 px (see `icon_filename`). A different size
+    /// changes how tall the icon is drawn in the menu bar.
+    #[test]
+    fn tray_icons_are_sized_for_the_menu_bar() {
+        for state in [
+            TrayState::Green,
+            TrayState::Yellow,
+            TrayState::Muted,
+            TrayState::Red,
+        ] {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("icons")
+                .join(icon_filename(state));
+            let bytes = std::fs::read(&path).unwrap();
+            assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n", "{}", path.display());
+            assert_eq!(&bytes[12..16], b"IHDR", "{}", path.display());
+            let width = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
+            let height = u32::from_be_bytes(bytes[20..24].try_into().unwrap());
+            assert_eq!((width, height), (32, 44), "{}", path.display());
+        }
+    }
 
     /// Priority: Red wins over everything, including reboot-pending.
     #[test]
